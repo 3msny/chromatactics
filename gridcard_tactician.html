@@ -1,0 +1,3793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GRIDCARD — 6×6 Optimal Puzzle</title>
+<style>
+  :root {
+    --bg: #12151a;
+    --surface-deep: #151920;
+    --surface: #1b2029;
+    --surface-2: #232934;
+    --border: #2e3543;
+    --border-bright: #434d60;
+    --text: #e6e9ef;
+    --text-dim: #a7b0bf;
+    --text-muted: #7c8698;
+
+    --p-color: #76b8cb;
+    --c-color: #d4889d;
+    --gold: #d9c079;
+    --good: #7ab89a;
+    --bad: #cf8282;
+
+    /* 5 Softened Mineral-Pastel Card Colors */
+    --red-1: #9b5858; --red-2: #804747; --red-b: #c48c8c;
+    --blue-1: #506f91; --blue-2: #405b78; --blue-b: #89a5c4;
+    --green-1: #4e7d65; --green-2: #3e6652; --green-b: #85b29a;
+    --yellow-1: #b89d58; --yellow-2: #9c8345; --yellow-b: #d8c287;
+    --purple-1: #755f8f; --purple-2: #5f4c76; --purple-b: #a591bd;
+
+    --font: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    min-height: 100vh;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: none; background: none; }
+  button:disabled { opacity: 0.36; cursor: not-allowed; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  /* Dev-only visibility */
+  body:not(.dev-mode) .dev-only { display: none !important; }
+  body:not(.dev-mode) .cell-coord { opacity: 0; }
+
+  /* ==================== MINIMAL TOP BAR ==================== */
+  .topbar {
+    background: var(--surface-deep);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 18px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .top-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .level-pill {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: var(--text);
+    font-family: var(--mono);
+    white-space: nowrap;
+  }
+  .level-name-lbl {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .top-center {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .score-pill {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 5px 15px;
+  }
+  .score-side {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .score-tag {
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+  }
+  .score-tag.p { color: var(--p-color); }
+  .score-tag.c { color: var(--c-color); }
+  .score-num {
+    font-size: 20px;
+    font-weight: 800;
+    font-family: var(--mono);
+    line-height: 1;
+  }
+  .score-sep {
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .top-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    transition: background 0.12s, border-color 0.12s, transform 0.1s, opacity 0.15s;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: #2b3240;
+    border-color: var(--border-bright);
+  }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn-hint { border-color: rgba(217,192,121,0.45); color: var(--gold); }
+  .btn-primary { background: #d8dee9; color: #161a22; border-color: #d8dee9; font-weight: 700; }
+  .btn-primary:hover:not(:disabled) { background: #e5e9f0; border-color: #e5e9f0; }
+
+  .btn-mode {
+    padding: 5px 9px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    opacity: 0.55;
+  }
+  .btn-mode:hover { opacity: 1; color: var(--text); }
+  body.dev-mode .btn-mode {
+    opacity: 1;
+    color: var(--gold);
+    border-color: rgba(217,192,121,0.5);
+    background: rgba(217,192,121,0.1);
+  }
+
+  /* ==================== MAIN 3-COLUMN ARENA ==================== */
+  .arena {
+    display: grid;
+    grid-template-columns: minmax(250px, 315px) minmax(400px, 1fr) minmax(250px, 315px);
+    gap: 20px;
+    padding: 18px 20px 28px;
+    max-width: 1560px;
+    margin: 0 auto;
+    align-items: start;
+    background: var(--bg);
+  }
+  @media (max-width: 1120px) {
+    .topbar { grid-template-columns: 1fr; justify-items: center; }
+    .top-left, .top-right { justify-content: center; }
+    .arena { grid-template-columns: 1fr; max-width: 680px; }
+    .center-col { order: -1; }
+  }
+
+  /* ==================== HAND COLUMNS ==================== */
+  .hand-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .hand-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .hand-title {
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .hand-title.p { color: var(--p-color); }
+  .hand-title.c { color: var(--c-color); }
+
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  /* Full Visual Playing Cards */
+  .play-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 118px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 1.5px solid transparent;
+    text-align: left;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.2s ease;
+    user-select: none;
+  }
+  .play-card.c-0 { background: linear-gradient(155deg, var(--red-1), var(--red-2)); border-color: var(--red-b); color: #f6f2f2; }
+  .play-card.c-1 { background: linear-gradient(155deg, var(--blue-1), var(--blue-2)); border-color: var(--blue-b); color: #f0f4f8; }
+  .play-card.c-2 { background: linear-gradient(155deg, var(--green-1), var(--green-2)); border-color: var(--green-b); color: #f1f6f3; }
+  .play-card.c-3 { background: linear-gradient(155deg, var(--yellow-1), var(--yellow-2)); border-color: var(--yellow-b); color: #1a1812; }
+  .play-card.c-4 { background: linear-gradient(155deg, var(--purple-1), var(--purple-2)); border-color: var(--purple-b); color: #f4f1f7; }
+
+  .play-card.clickable { cursor: pointer; }
+  .play-card.clickable:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+  }
+  .play-card.selected {
+    transform: translateY(-3px);
+    outline: 2.5px solid #e6e9ef;
+    outline-offset: 2px;
+    box-shadow: 0 0 18px rgba(230, 233, 239, 0.25);
+    z-index: 2;
+  }
+  .play-card.hint-ring {
+    outline: 2.5px dashed var(--gold);
+    outline-offset: 3px;
+    box-shadow: 0 0 18px rgba(217, 192, 121, 0.38);
+  }
+  .play-card.cpu-picking {
+    transform: scale(1.03);
+    outline: 2.5px solid var(--c-color);
+    outline-offset: 2px;
+    box-shadow: 0 0 18px rgba(212, 136, 157, 0.45);
+    z-index: 3;
+  }
+  .play-card.played {
+    opacity: 0.2;
+    filter: saturate(0.4);
+    cursor: default;
+    transform: none !important;
+    box-shadow: none !important;
+  }
+
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .card-color-lbl {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.9;
+  }
+  .card-badge {
+    font-size: 9px;
+    font-weight: 800;
+    font-family: var(--mono);
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(15, 18, 24, 0.34);
+    color: inherit;
+    white-space: nowrap;
+  }
+  .play-card.c-3 .card-badge {
+    background: rgba(20, 18, 12, 0.14);
+  }
+  .card-text {
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    flex: 1;
+  }
+
+  /* ==================== CENTER COLUMN ==================== */
+  .center-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  /* Sequence of Moves Bar */
+  .seq-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 11px;
+    padding: 4px 12px;
+    min-height: 34px;
+  }
+  .seq-sq {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    transition: opacity 0.2s, transform 0.2s;
+    position: relative;
+  }
+  .seq-sq.p { background: var(--p-color); }
+  .seq-sq.c { background: var(--c-color); }
+  .seq-sq.done { opacity: 0.26; }
+  .seq-sq.current {
+    outline: 2.5px solid #e6e9ef;
+    outline-offset: 3px;
+    animation: curPulse 1.8s infinite ease-in-out;
+  }
+  @keyframes curPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(230, 233, 239, 0.28); }
+    50% { box-shadow: 0 0 11px 2px rgba(230, 233, 239, 0.42); }
+  }
+
+  /* Singular 6x6 Grid */
+  .board-wrap {
+    position: relative;
+    width: 100%;
+    max-width: 556px;
+  }
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    padding: 9px;
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+  }
+  .cell {
+    position: relative;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 5px 6px;
+    overflow: hidden;
+    transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s, background 0.12s;
+    user-select: none;
+  }
+  .cell.empty.playable { cursor: pointer; }
+  .cell.empty.playable:hover {
+    border-color: #c8d0de;
+    background: var(--surface-2);
+    transform: scale(1.025);
+  }
+
+  .cell.filled.c-0 { background: linear-gradient(155deg, var(--red-1), var(--red-2)); border-color: var(--red-b); color: #f6f2f2; }
+  .cell.filled.c-1 { background: linear-gradient(155deg, var(--blue-1), var(--blue-2)); border-color: var(--blue-b); color: #f0f4f8; }
+  .cell.filled.c-2 { background: linear-gradient(155deg, var(--green-1), var(--green-2)); border-color: var(--green-b); color: #f1f6f3; }
+  .cell.filled.c-3 { background: linear-gradient(155deg, var(--yellow-1), var(--yellow-2)); border-color: var(--yellow-b); color: #1a1812; }
+  .cell.filled.c-4 { background: linear-gradient(155deg, var(--purple-1), var(--purple-2)); border-color: var(--purple-b); color: #f4f1f7; }
+
+  .cell.preview.c-0 { background: rgba(155, 88, 88, 0.38); border-color: var(--red-b); }
+  .cell.preview.c-1 { background: rgba(80, 111, 145, 0.38); border-color: var(--blue-b); }
+  .cell.preview.c-2 { background: rgba(78, 125, 101, 0.38); border-color: var(--green-b); }
+  .cell.preview.c-3 { background: rgba(184, 157, 88, 0.38); border-color: var(--yellow-b); }
+  .cell.preview.c-4 { background: rgba(117, 95, 143, 0.38); border-color: var(--purple-b); }
+
+  .cell.hint-ring {
+    outline: 2.5px dashed var(--gold);
+    outline-offset: -3px;
+    box-shadow: 0 0 16px rgba(217, 192, 121, 0.45);
+    z-index: 3;
+  }
+  .cell.pop-in { animation: cellPop 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+  @keyframes cellPop {
+    0% { transform: scale(0.76); opacity: 0.45; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  .cell-coord {
+    position: absolute;
+    bottom: 3px;
+    right: 5px;
+    font-size: 8.5px;
+    font-family: var(--mono);
+    color: rgba(230, 233, 239, 0.34);
+    pointer-events: none;
+  }
+  .cell.filled.c-3 .cell-coord { color: rgba(26, 24, 18, 0.48); }
+
+  .cell-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+  }
+  .owner-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(15, 18, 24, 0.55);
+    flex-shrink: 0;
+  }
+  .owner-dot.p { background: var(--p-color); }
+  .owner-dot.c { background: var(--c-color); }
+  .owner-dot.s { background: rgba(230, 233, 239, 0.32); }
+
+  .cell-pts-badge {
+    font-size: 10px;
+    font-weight: 800;
+    font-family: var(--mono);
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(15, 18, 24, 0.36);
+    color: #f0f2f5;
+  }
+  .cell.filled.c-3 .cell-pts-badge { background: rgba(26, 24, 18, 0.16); color: #1a1812; }
+
+  .preview-pts {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+    font-weight: 800;
+    font-family: var(--mono);
+    color: var(--text);
+    text-shadow: 0 2px 6px rgba(10, 12, 16, 0.85);
+    pointer-events: none;
+  }
+
+  .float-pop {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font-size: 19px;
+    font-weight: 800;
+    font-family: var(--mono);
+    color: #f4f6fa;
+    text-shadow: 0 2px 8px rgba(10, 12, 16, 0.9);
+    pointer-events: none;
+    z-index: 10;
+    animation: popFloat 0.85s forwards ease-out;
+  }
+  @keyframes popFloat {
+    0% { opacity: 1; transform: translateY(5px) scale(0.9); }
+    40% { transform: translateY(-9px) scale(1.14); }
+    100% { opacity: 0; transform: translateY(-24px) scale(1); }
+  }
+
+  /* Minimal End-of-Level Outcome Strip */
+  .outcome-strip {
+    width: 100%;
+    max-width: 556px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .outcome-card {
+    width: 100%;
+    border-radius: 10px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border-bright);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: relative;
+    overflow: hidden;
+  }
+  .outcome-card.win { border-color: rgba(122,184,154,0.55); background: rgba(122,184,154,0.09); }
+  .outcome-card.draw { border-color: rgba(217,192,121,0.5); background: rgba(217,192,121,0.08); }
+  .outcome-card.loss { border-color: rgba(207,130,130,0.5); background: rgba(207,130,130,0.08); }
+  .outcome-text {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .outcome-card.win .outcome-text { color: var(--good); }
+  .outcome-card.draw .outcome-text { color: var(--gold); }
+  .outcome-card.loss .outcome-text { color: var(--bad); }
+  .outcome-sub {
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-left: 8px;
+    font-weight: 500;
+  }
+  .outcome-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .advance-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    background: var(--good);
+    width: 0%;
+    animation: advFill 1.35s linear forwards;
+  }
+  .outcome-card.draw .advance-bar {
+    background: var(--gold);
+    animation-duration: 1.6s;
+  }
+  .outcome-card.loss .advance-bar {
+    background: var(--bad);
+    animation-duration: 1.6s;
+  }
+  @keyframes advFill {
+    from { width: 0%; }
+    to { width: 100%; }
+  }
+
+  /* ==================== MODALS ==================== */
+  .modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 12, 16, 0.78);
+    z-index: 100;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    background: var(--surface);
+    border: 1px solid var(--border-bright);
+    border-radius: 12px;
+    width: min(880px, 100%);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 14px 18px;
+    background: var(--surface-deep);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .modal-title {
+    font-size: 13.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .modal-body {
+    padding: 16px 18px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Progression Manager Styles */
+  .prog-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .prog-row {
+    display: grid;
+    grid-template-columns: 38px minmax(140px, 1.2fr) auto auto auto;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+  }
+  @media (max-width: 720px) {
+    .prog-row { grid-template-columns: 32px 1fr; }
+  }
+  .prog-row.current {
+    border-color: var(--p-color);
+    background: rgba(118,184,203,0.08);
+  }
+  .prog-num {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--text-dim);
+    text-align: center;
+  }
+  .prog-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .prog-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .prog-id {
+    font-size: 10px;
+    font-family: var(--mono);
+    color: var(--text-muted);
+  }
+  .prog-seq-mini {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .prog-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2.5px;
+  }
+  .prog-dot.p { background: var(--p-color); }
+  .prog-dot.c { background: var(--c-color); }
+  .prog-badge {
+    font-size: 10.5px;
+    font-family: var(--mono);
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .prog-badge.ok { color: var(--good); border-color: rgba(122,184,154,0.45); background: rgba(122,184,154,0.09); }
+  .prog-badge.bad { color: var(--bad); border-color: rgba(207,130,130,0.45); background: rgba(207,130,130,0.09); }
+  .prog-badge.draw { color: var(--gold); border-color: rgba(217,192,121,0.45); background: rgba(217,192,121,0.09); }
+  .prog-acts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .prog-acts .btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+  }
+  .metric-box {
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .metric-lbl { font-size: 10px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; }
+  .metric-val { font-size: 16px; font-weight: 800; font-family: var(--mono); margin-top: 2px; }
+
+  .pv-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pv-chip {
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-family: var(--mono);
+  }
+  .pv-chip.p { border-left: 3px solid var(--p-color); }
+  .pv-chip.c { border-left: 3px solid var(--c-color); }
+
+  table.cand-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  table.cand-tbl th {
+    text-align: left;
+    font-size: 10px;
+    color: var(--text-muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    text-transform: uppercase;
+  }
+  table.cand-tbl td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--surface-2);
+  }
+
+  /* Builder styles */
+  .builder-modal-card {
+    width: min(1060px, 100%);
+    max-height: 92vh;
+  }
+  .builder-section {
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .builder-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .designer-grid {
+    display: grid;
+    grid-template-columns: minmax(260px, 1.15fr) minmax(210px, 0.75fr) minmax(240px, 1.1fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+  @media (max-width: 900px) { .designer-grid { grid-template-columns: 1fr; } }
+
+  .swatch-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .swatch-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 2px solid transparent;
+    transition: transform 0.1s, border-color 0.1s;
+  }
+  .swatch-btn:hover { transform: scale(1.08); }
+  .swatch-btn.active { border-color: #e6e9ef; box-shadow: 0 0 10px rgba(230,233,239,0.3); }
+  .swatch-btn.c-0 { background: var(--red-1); }
+  .swatch-btn.c-1 { background: var(--blue-1); }
+  .swatch-btn.c-2 { background: var(--green-1); }
+  .swatch-btn.c-3 { background: var(--yellow-1); }
+  .swatch-btn.c-4 { background: var(--purple-1); }
+
+  .field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field-lbl {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .field-input {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--text);
+    width: 100%;
+    outline: none;
+  }
+  .field-input:focus { border-color: var(--border-bright); }
+  .param-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .rule-explain-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .rule-explain-top {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .spatial-mini {
+    display: grid;
+    grid-template-columns: repeat(6, 11px);
+    grid-template-rows: repeat(6, 11px);
+    gap: 2px;
+    flex-shrink: 0;
+    padding: 4px;
+    background: var(--surface-deep);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .sm-cell {
+    border-radius: 2px;
+    background: var(--surface-2);
+    display: grid;
+    place-items: center;
+    font-size: 8px;
+    line-height: 1;
+    color: var(--text);
+  }
+  .sm-cell.star { background: #e6e9ef; color: #151920; font-weight: 900; }
+  .sm-cell.hit { background: rgba(118, 184, 203, 0.38); border: 1px solid var(--p-color); }
+  .sm-cell.empty-hit { background: rgba(217, 192, 121, 0.16); border: 1px dashed var(--gold); }
+  .sm-cell.anti-hit { background: rgba(207, 130, 130, 0.32); border: 1px solid var(--bad); }
+
+  .rule-desc-txt { font-size: 11.5px; line-height: 1.4; color: var(--text); }
+  .rule-self-note { font-size: 10.5px; color: var(--text-dim); margin-top: 3px; }
+  .rule-example {
+    font-size: 11px;
+    font-family: var(--mono);
+    color: var(--gold);
+    background: rgba(217, 192, 121, 0.08);
+    border: 1px solid rgba(217, 192, 121, 0.28);
+    border-radius: 6px;
+    padding: 5px 8px;
+  }
+
+  .b-hands-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 780px) { .b-hands-grid { grid-template-columns: 1fr; } }
+  .b-hand-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 8px;
+  }
+  .b-mini-card {
+    border-radius: 9px;
+    border: 1.5px solid transparent;
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 104px;
+    position: relative;
+  }
+  .b-mini-card.c-0 { background: linear-gradient(155deg, var(--red-1), var(--red-2)); border-color: var(--red-b); color: #f6f2f2; }
+  .b-mini-card.c-1 { background: linear-gradient(155deg, var(--blue-1), var(--blue-2)); border-color: var(--blue-b); color: #f0f4f8; }
+  .b-mini-card.c-2 { background: linear-gradient(155deg, var(--green-1), var(--green-2)); border-color: var(--green-b); color: #f1f6f3; }
+  .b-mini-card.c-3 { background: linear-gradient(155deg, var(--yellow-1), var(--yellow-2)); border-color: var(--yellow-b); color: #1a1812; }
+  .b-mini-card.c-4 { background: linear-gradient(155deg, var(--purple-1), var(--purple-2)); border-color: var(--purple-b); color: #f4f1f7; }
+  .b-mini-card.editing { outline: 2.5px solid #e6e9ef; outline-offset: 2px; }
+  .b-card-actions {
+    display: flex;
+    gap: 4px;
+    justify-content: flex-end;
+    margin-top: 2px;
+  }
+  .b-icon-btn {
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(15, 18, 24, 0.4);
+    color: #f0f2f5;
+    border: 1px solid rgba(230, 233, 239, 0.22);
+  }
+  .b-icon-btn:hover { background: rgba(15, 18, 24, 0.68); border-color: #e6e9ef; }
+
+  .guide-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 8px;
+  }
+  .guide-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    justify-content: space-between;
+  }
+
+  .builder-row {
+    display: grid;
+    grid-template-columns: 266px 1fr;
+    gap: 16px;
+  }
+  @media (max-width: 720px) { .builder-row { grid-template-columns: 1fr; } }
+  .mini-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 3px;
+    width: 248px;
+    aspect-ratio: 1 / 1;
+    padding: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .mini-cell {
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    font-size: 8.5px;
+    font-family: var(--mono);
+    color: rgba(230, 233, 239, 0.42);
+  }
+  .mini-cell.c-0 { background: var(--red-1); border-color: var(--red-b); color: #f6f2f2; }
+  .mini-cell.c-1 { background: var(--blue-1); border-color: var(--blue-b); color: #f0f4f8; }
+  .mini-cell.c-2 { background: var(--green-1); border-color: var(--green-b); color: #f1f6f3; }
+  .mini-cell.c-3 { background: var(--yellow-1); border-color: var(--yellow-b); color: #1a1812; }
+  .mini-cell.c-4 { background: var(--purple-1); border-color: var(--purple-b); color: #f4f1f7; }
+
+  .val-pill {
+    font-size: 11px;
+    font-family: var(--mono);
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .val-pill.ok { color: var(--good); border-color: rgba(122,184,154,0.45); }
+  .val-pill.warn { color: var(--gold); border-color: rgba(217,192,121,0.45); }
+  .val-pill.bad { color: var(--bad); border-color: rgba(207,130,130,0.45); }
+
+  .json-ta {
+    width: 100%;
+    min-height: 120px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    resize: vertical;
+  }
+
+  /* Builder Optimal Solution Line */
+  .sol-panel {
+    border-color: var(--border-bright);
+    background: var(--surface-deep);
+  }
+  .sol-layout {
+    display: grid;
+    grid-template-columns: 266px 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 760px) { .sol-layout { grid-template-columns: 1fr; } }
+  .sol-board-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: center;
+  }
+  .sol-board {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 3px;
+    width: 258px;
+    aspect-ratio: 1 / 1;
+    padding: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .sol-cell {
+    position: relative;
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 2px 3px;
+    font-family: var(--mono);
+    overflow: hidden;
+  }
+  .sol-cell.c-0 { background: linear-gradient(155deg, var(--red-1), var(--red-2)); border-color: var(--red-b); color: #f6f2f2; }
+  .sol-cell.c-1 { background: linear-gradient(155deg, var(--blue-1), var(--blue-2)); border-color: var(--blue-b); color: #f0f4f8; }
+  .sol-cell.c-2 { background: linear-gradient(155deg, var(--green-1), var(--green-2)); border-color: var(--green-b); color: #f1f6f3; }
+  .sol-cell.c-3 { background: linear-gradient(155deg, var(--yellow-1), var(--yellow-2)); border-color: var(--yellow-b); color: #1a1812; }
+  .sol-cell.c-4 { background: linear-gradient(155deg, var(--purple-1), var(--purple-2)); border-color: var(--purple-b); color: #f4f1f7; }
+  .sol-cell.latest {
+    outline: 2px solid #e6e9ef;
+    outline-offset: 1px;
+    box-shadow: 0 0 10px rgba(230,233,239,0.4);
+    z-index: 2;
+  }
+  .sol-cell-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 7.5px;
+    font-weight: 800;
+  }
+  .sol-cell-top .owner-dot { width: 6px; height: 6px; border-width: 1px; }
+  .sol-cell-pts {
+    font-size: 9px;
+    font-weight: 800;
+    text-align: center;
+    line-height: 1.05;
+  }
+  .sol-cell-coord {
+    font-size: 7px;
+    opacity: 0.52;
+    text-align: right;
+  }
+  .sol-controls {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 258px;
+    justify-content: space-between;
+  }
+  .sol-controls .btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .sol-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 288px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .sol-step {
+    display: grid;
+    grid-template-columns: 32px 46px 1fr auto auto;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    text-align: left;
+    font-size: 11.5px;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .sol-step:hover { border-color: var(--border-bright); background: var(--surface); }
+  .sol-step.active {
+    border-color: #d8dee9;
+    background: var(--surface-2);
+    box-shadow: 0 0 0 1px rgba(216, 222, 233, 0.2);
+  }
+  .sol-step.future { opacity: 0.45; }
+  .sol-step-num {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-weight: 800;
+  }
+  .sol-who {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    padding: 2px 6px;
+    border-radius: 4px;
+    text-align: center;
+  }
+  .sol-who.p { color: var(--p-color); background: rgba(118,184,203,0.14); border: 1px solid rgba(118,184,203,0.35); }
+  .sol-who.c { color: var(--c-color); background: rgba(212,136,157,0.14); border: 1px solid rgba(212,136,157,0.35); }
+  .sol-card-desc {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .sol-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .sol-sq-badge {
+    font-family: var(--mono);
+    font-weight: 800;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .sol-score-col {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%) translateY(14px);
+    background: var(--surface-2);
+    border: 1px solid var(--border-bright);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    transition: opacity 0.18s, transform 0.18s;
+    pointer-events: none;
+    z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<!-- ==================== MINIMAL TOP BAR ==================== -->
+<header class="topbar">
+  <div class="top-left">
+    <span class="level-pill" id="levelPill">1 / 7</span>
+    <span class="level-name-lbl dev-only" id="levelNameLbl"></span>
+  </div>
+
+  <div class="top-center">
+    <div class="score-pill">
+      <div class="score-side">
+        <span class="score-tag p">YOU</span>
+        <span class="score-num" id="pScoreEl">0</span>
+      </div>
+      <span class="score-sep">:</span>
+      <div class="score-side">
+        <span class="score-num" id="cScoreEl">0</span>
+        <span class="score-tag c">CPU</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="top-right">
+    <button class="btn" id="btnUndo" title="Undo (Z)">Undo</button>
+    <button class="btn" id="btnRestart" title="Restart (R)">Restart</button>
+    <button class="btn btn-hint dev-only" id="btnHint">Hint</button>
+    <button class="btn dev-only" id="btnEngine">Engine</button>
+    <button class="btn dev-only" id="btnProgression">Levels</button>
+    <button class="btn dev-only" id="btnBuilder">Builder</button>
+    <button class="btn btn-mode" id="btnModeToggle" title="Toggle Dev Mode (Shift+D)">DEV</button>
+  </div>
+</header>
+
+<!-- ==================== MAIN 3-COLUMN ARENA ==================== -->
+<main class="arena">
+  <!-- LEFT: YOUR CARDS -->
+  <section class="hand-col">
+    <div class="hand-header">
+      <span class="hand-title p">You</span>
+    </div>
+    <div class="cards-grid" id="pCardsGrid"></div>
+  </section>
+
+  <!-- CENTER: MOVE SEQUENCE + SINGULAR 6x6 GRID -->
+  <section class="center-col">
+    <div class="seq-bar" id="seqBar"></div>
+
+    <div class="board-wrap">
+      <div class="board-grid" id="boardGrid"></div>
+    </div>
+
+    <div class="outcome-strip" id="outcomeStrip"></div>
+  </section>
+
+  <!-- RIGHT: COMPUTER'S CARDS -->
+  <section class="hand-col">
+    <div class="hand-header">
+      <span class="hand-title c">CPU</span>
+    </div>
+    <div class="cards-grid" id="cCardsGrid"></div>
+  </section>
+</main>
+
+<!-- ==================== DEV: CAMPAIGN PROGRESSION MODAL ==================== -->
+<div class="modal-backdrop" id="progModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-title">Dev — Level Progression &amp; Campaign</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="pNewLevel">+ New Level</button>
+        <button class="btn btn-hint" id="pVerifyAll">Verify All</button>
+        <button class="btn" id="pToggleJson">Campaign JSON</button>
+        <button class="btn" data-close="progModal">Close</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="builder-section" id="pJsonSection" style="display:none;">
+        <div class="builder-sec-head">
+          <span class="metric-lbl">Compact Campaign JSON (Version 1)</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn" id="pCopyJson">Copy</button>
+            <button class="btn" id="pDownloadJson">Download .json</button>
+            <button class="btn" id="pImportJson">Import</button>
+            <button class="btn" id="pResetCampaign" style="color:var(--bad);">Reset Defaults</button>
+          </div>
+        </div>
+        <textarea id="pJsonTa" class="json-ta" spellcheck="false" style="min-height:150px;"></textarea>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="metric-lbl">Ordered Level Chain (Beat CPU strictly &gt; 0 to advance)</span>
+        <span class="val-pill" id="pSummaryPill"></span>
+      </div>
+
+      <div class="prog-list" id="progList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== DEV: ENGINE INSPECTOR MODAL ==================== -->
+<div class="modal-backdrop" id="engineModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-title">Engine Inspector — Exact Negamax Solver</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" id="btnReSolve">Re-Solve</button>
+        <button class="btn" data-close="engineModal">Close</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="metrics-grid">
+        <div class="metric-box"><div class="metric-lbl">Optimal Value (You − CPU)</div><div class="metric-val" id="eVal">—</div></div>
+        <div class="metric-box"><div class="metric-lbl">Status</div><div class="metric-val" id="eStatus">IDLE</div></div>
+        <div class="metric-box"><div class="metric-lbl">Nodes</div><div class="metric-val" id="eNodes">0</div></div>
+        <div class="metric-box"><div class="metric-lbl">TT Hits</div><div class="metric-val" id="eTT">0</div></div>
+        <div class="metric-box"><div class="metric-lbl">Time</div><div class="metric-val" id="eTime">0 ms</div></div>
+      </div>
+
+      <div>
+        <div class="metric-lbl" style="margin-bottom:6px;">Principal Variation (Optimal Play to End)</div>
+        <div class="pv-list" id="ePV"></div>
+      </div>
+
+      <div>
+        <div class="metric-lbl" style="margin-bottom:6px;">Top Candidate Moves</div>
+        <table class="cand-tbl">
+          <thead><tr><th>#</th><th>Card</th><th>Square</th><th>Immediate</th><th>Final Margin</th></tr></thead>
+          <tbody id="eCands"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== DEV: LEVEL BUILDER & JSON MODAL ==================== -->
+<div class="modal-backdrop" id="builderModal">
+  <div class="modal-card builder-modal-card">
+    <div class="modal-head">
+      <span class="modal-title" id="bModalTitle">Custom Level Builder</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn" id="bToggleGuide">10 Rules Guide</button>
+        <button class="btn btn-hint" id="bVerify">Verify Solvability</button>
+        <button class="btn btn-primary" id="bSaveSlot">Save &amp; Play</button>
+        <button class="btn" id="bSaveNew">Save as New Level</button>
+        <button class="btn" data-close="builderModal">Close</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div id="bMsg" class="val-pill" style="display:none;"></div>
+
+      <!-- LEVEL IDENTITY BAR -->
+      <div class="builder-section" style="padding:10px 14px;">
+        <div style="display:grid;grid-template-columns:1fr 180px;gap:10px;align-items:end;">
+          <div class="field-group">
+            <span class="field-lbl">Level Name</span>
+            <input id="bNameInput" type="text" class="field-input" placeholder="e.g. First Spark" />
+          </div>
+          <div class="field-group">
+            <span class="field-lbl">Stable Level ID</span>
+            <input id="bIdInput" type="text" class="field-input mono" />
+          </div>
+        </div>
+      </div>
+
+      <!-- OPTIMAL SOLUTION LINE & STEP-THROUGH PLAYBACK -->
+      <div class="builder-section sol-panel" id="bSolPanel" style="display:none;">
+        <div class="builder-sec-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="metric-lbl">Optimal Solution Line (Perfect Play)</span>
+            <span class="val-pill" id="bSolSummary"></span>
+            <span class="val-pill warn" id="bSolStale" style="display:none;">Level modified — re-verify to update</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn" id="bSolCopy" style="padding:3px 8px;font-size:11px;">Copy Line</button>
+            <button class="btn" id="bSolHide" style="padding:3px 8px;font-size:11px;">Hide</button>
+          </div>
+        </div>
+        <div class="sol-layout">
+          <div class="sol-board-col">
+            <div class="sol-board" id="bSolBoard"></div>
+            <div class="sol-controls">
+              <button class="btn" id="bSolFirst" title="Initial Board">|◀</button>
+              <button class="btn" id="bSolPrev" title="Previous Move">◀</button>
+              <span class="mono" id="bSolStepLabel" style="font-size:11px;color:var(--text-dim);">Move 0/0</span>
+              <button class="btn" id="bSolNext" title="Next Move">▶</button>
+              <button class="btn" id="bSolLast" title="Final Board">▶|</button>
+            </div>
+          </div>
+          <div class="sol-steps" id="bSolSteps"></div>
+        </div>
+      </div>
+
+      <!-- COLLAPSIBLE 10-RULE REFERENCE GUIDE -->
+      <div class="builder-section" id="bGuideDrawer" style="display:none;">
+        <div class="builder-sec-head">
+          <span class="metric-lbl">All 10 Card Rules Reference Guide</span>
+          <button class="btn" id="bCloseGuide" style="padding:3px 8px;font-size:11px;">Hide Guide</button>
+        </div>
+        <div class="guide-grid" id="bGuideGrid"></div>
+      </div>
+
+      <!-- 1. INTERACTIVE CARD DESIGNER -->
+      <div class="builder-section">
+        <div class="builder-sec-head">
+          <span class="metric-lbl" id="dTitle">Interactive Card Designer</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn" id="dAddP" style="border-color:rgba(118,184,203,0.48);color:var(--p-color);">+ Add to Your Hand</button>
+            <button class="btn" id="dAddC" style="border-color:rgba(212,136,157,0.48);color:var(--c-color);">+ Add to CPU Hand</button>
+            <button class="btn btn-primary" id="dUpdate" style="display:none;">Update Card</button>
+            <button class="btn" id="dCancelEdit" style="display:none;">Cancel Edit</button>
+          </div>
+        </div>
+
+        <div class="designer-grid">
+          <div style="display:flex;flex-direction:column;gap:9px;">
+            <div class="field-group">
+              <span class="field-lbl">Card Color</span>
+              <div class="swatch-row" id="dSwatches"></div>
+            </div>
+            <div class="field-group">
+              <span class="field-lbl">Scoring Rule</span>
+              <select id="dRuleSelect" class="field-input"></select>
+            </div>
+            <div class="param-row">
+              <div class="field-group" id="dValGroup">
+                <span class="field-lbl" id="dValLabel">Points (+V)</span>
+                <input id="dValInput" type="number" class="field-input" value="2" />
+              </div>
+              <div class="field-group" id="dTgtGroup">
+                <span class="field-lbl">Target Color</span>
+                <select id="dTgtSelect" class="field-input"></select>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <span class="field-lbl">Live Card Preview</span>
+            <div id="dPreviewCard" class="play-card c-0" style="min-height:132px;cursor:default;"></div>
+          </div>
+
+          <div class="rule-explain-box" id="dExplainBox"></div>
+        </div>
+      </div>
+
+      <!-- 2. VISUAL HAND LISTS -->
+      <div class="b-hands-grid">
+        <div class="builder-section">
+          <div class="builder-sec-head">
+            <span class="metric-lbl" style="color:var(--p-color);">Your Hand (<span id="bPCount">0</span>)</span>
+          </div>
+          <div class="b-hand-cards" id="bPHand"></div>
+        </div>
+        <div class="builder-section">
+          <div class="builder-sec-head">
+            <span class="metric-lbl" style="color:var(--c-color);">Computer's Hand (<span id="bCCount">0</span>)</span>
+          </div>
+          <div class="b-hand-cards" id="bCHand"></div>
+        </div>
+      </div>
+
+      <!-- 3. TURN SEQUENCE & STARTER BOARD -->
+      <div class="builder-section">
+        <div class="builder-row">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="metric-lbl">Starter 6×6 Board Painter</div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;" id="bBrushes"></div>
+            <div class="mini-grid" id="bMiniGrid"></div>
+            <button class="btn" id="bClearBoard" style="width:248px;">Clear Board</button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="builder-sec-head">
+              <span class="metric-lbl">Turn Sequence</span>
+              <span class="val-pill" id="bValPill"></span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button class="btn" id="bAddP" style="color:var(--p-color);">+ Your Move</button>
+              <button class="btn" id="bAddC" style="color:var(--c-color);">+ CPU Move</button>
+              <button class="btn" id="bBackSeq">Backspace</button>
+              <button class="btn" id="bClearSeq">Clear</button>
+              <button class="btn" id="bPatAlt">Alt 1-1</button>
+              <button class="btn" id="bPatSnake">Snake 1-2-2-1</button>
+            </div>
+            <div id="bSeqList" style="display:flex;flex-wrap:wrap;gap:8px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;min-height:44px;align-items:center;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. COLLAPSIBLE COMPACT LEVEL JSON -->
+      <div class="builder-section">
+        <div class="builder-sec-head">
+          <span class="metric-lbl">Compact Level JSON (Token Format)</span>
+          <button class="btn" id="bToggleJson" style="padding:3px 9px;font-size:11px;">Show JSON</button>
+        </div>
+        <div id="bJsonWrap" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;">
+            <button class="btn" id="bExportJson">Copy JSON</button>
+            <button class="btn" id="bImportJson">Import JSON</button>
+          </div>
+          <textarea id="bJsonTa" class="json-ta" spellcheck="false"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. COLORS, 6x6 GEOMETRY (36-BIT SPLIT BITBOARDS) & CARD_RULES REGISTRY
+  // =========================================================================
+  const GRID_N = 6;
+  const CELLS = GRID_N * GRID_N; // 36
+  const MASK18 = 0x3FFFF;
+
+  const COLORS = [
+    { id: 0, code: 'R', name: 'Red',    upper: 'RED',    hex: '#c48c8c' },
+    { id: 1, code: 'B', name: 'Blue',   upper: 'BLUE',   hex: '#89a5c4' },
+    { id: 2, code: 'G', name: 'Green',  upper: 'GREEN',  hex: '#85b29a' },
+    { id: 3, code: 'Y', name: 'Yellow', upper: 'YELLOW', hex: '#d8c287' },
+    { id: 4, code: 'P', name: 'Purple', upper: 'PURPLE', hex: '#a591bd' },
+  ];
+  const CHAR_TO_COLOR = { R: 0, B: 1, G: 2, Y: 3, P: 4 };
+
+  const COORDS = [];
+  for (let r = 0; r < GRID_N; r++) {
+    for (let c = 0; c < GRID_N; c++) COORDS.push('ABCDEF'[c] + (r + 1));
+  }
+
+  const POP16 = new Uint8Array(65536);
+  for (let i = 1; i < 65536; i++) POP16[i] = POP16[i >> 1] + (i & 1);
+  const pop36 = (lo, hi) => POP16[lo & 0xFFFF] + POP16[lo >>> 16] + POP16[hi & 0xFFFF] + POP16[hi >>> 16];
+
+  const BIT_LO = new Int32Array(CELLS);
+  const BIT_HI = new Int32Array(CELLS);
+  for (let i = 0; i < CELLS; i++) {
+    BIT_LO[i] = i < 18 ? (1 << i) : 0;
+    BIT_HI[i] = i >= 18 ? (1 << (i - 18)) : 0;
+  }
+
+  const ADJ8_LO = new Int32Array(CELLS), ADJ8_HI = new Int32Array(CELLS);
+  const ADJ4_LO = new Int32Array(CELLS), ADJ4_HI = new Int32Array(CELLS);
+  const ROW_COL_LO = new Int32Array(CELLS), ROW_COL_HI = new Int32Array(CELLS);
+  for (let idx = 0; idx < CELLS; idx++) {
+    const r = Math.floor(idx / GRID_N), c = idx % GRID_N;
+    let m8Lo = 0, m8Hi = 0, m4Lo = 0, m4Hi = 0, rcLo = 0, rcHi = 0;
+    for (let i = 0; i < CELLS; i++) {
+      const rr = Math.floor(i / GRID_N), cc = i % GRID_N;
+      const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
+      if (dr <= 1 && dc <= 1 && i !== idx) { m8Lo |= BIT_LO[i]; m8Hi |= BIT_HI[i]; }
+      if (dr + dc === 1) { m4Lo |= BIT_LO[i]; m4Hi |= BIT_HI[i]; }
+      if (rr === r || cc === c) { rcLo |= BIT_LO[i]; rcHi |= BIT_HI[i]; }
+    }
+    ADJ8_LO[idx] = m8Lo; ADJ8_HI[idx] = m8Hi;
+    ADJ4_LO[idx] = m4Lo; ADJ4_HI[idx] = m4Hi;
+    ROW_COL_LO[idx] = rcLo; ROW_COL_HI[idx] = rcHi;
+  }
+
+  const CARD_RULES = {
+    blank: {
+      token: 'blank',
+      group: 'Basic',
+      label: 'Blank (No Score)',
+      spatial: false,
+      needsVal: false,
+      needsTarget: false,
+      valLabel: '',
+      diagram: 'none',
+      selfNote: 'Never scores points; still adds its color to the board for future cards.',
+      explain: () => 'Scores 0 points on placement. Useful as a color-setter or blocker.',
+      example: () => 'Example: Placed anywhere on the 6×6 grid → 0 pts.',
+      badge: () => 'BLANK',
+      short: () => 'Blank (0)',
+      text: () => 'Blank card. Scores 0 on placement.',
+      eval: () => 0
+    },
+    flat: {
+      token: 'flat',
+      group: 'Basic',
+      label: 'Fixed Points',
+      spatial: false,
+      needsVal: true,
+      needsTarget: false,
+      valLabel: 'Points (+V)',
+      diagram: 'none',
+      selfNote: 'Position-independent — scores the same on every empty square.',
+      explain: (c) => `Always scores a flat +${c.value} points immediately on placement.`,
+      example: (c) => `Example: Placed on any empty square → +${c.value} pts.`,
+      badge: (c) => `+${c.value}`,
+      short: (c) => `Flat +${c.value}`,
+      text: (c) => `Scores +${c.value} points on placement.`,
+      eval: (cell, c) => c.value
+    },
+    board_color: {
+      token: 'board',
+      group: 'Board-Wide',
+      label: 'Entire Board — Count Color',
+      spatial: false,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Card (+V)',
+      diagram: 'board',
+      selfNote: 'Counts all matching cards on the 6×6 board after placement (includes itself if its color matches).',
+      explain: (c) => `Counts every ${COLORS[c.targetColor].name} card on the entire 6×6 board and multiplies by ${c.value}.`,
+      example: (c) => `Example: 4 ${COLORS[c.targetColor].name} cards on board after placement → 4 × ${c.value} = +${4 * c.value} pts.`,
+      badge: (c) => `×${c.value} BOARD`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} board`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards on the entire board.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        const addLo = c.color === t ? BIT_LO[cell] : 0;
+        const addHi = c.color === t ? BIT_HI[cell] : 0;
+        return c.value * pop36(m.cmLo[t] | addLo, m.cmHi[t] | addHi);
+      }
+    },
+    adj8_color: {
+      token: 'adj8',
+      group: 'Spatial / Neighbors',
+      label: 'Surrounding 8 (3×3 Ring) — Count Color',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Neighbor (+V)',
+      diagram: 'adj8',
+      selfNote: 'Checks only the up to 8 surrounding squares (orthogonal + diagonal). Never counts itself.',
+      explain: (c) => `Counts ${COLORS[c.targetColor].name} cards in the 8 surrounding squares and multiplies by ${c.value}.`,
+      example: (c) => `Example: Placed with 3 ${COLORS[c.targetColor].name} cards in the 8 surrounding squares → 3 × ${c.value} = +${3 * c.value} pts.`,
+      badge: (c) => `×${c.value} ADJ8`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} adj-8`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards in the 8 surrounding squares.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        return c.value * pop36(m.cmLo[t] & ADJ8_LO[cell], m.cmHi[t] & ADJ8_HI[cell]);
+      }
+    },
+    adj4_color: {
+      token: 'adj4',
+      group: 'Spatial / Neighbors',
+      label: 'Orthogonal 4 (Cross) — Count Color',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Neighbor (+V)',
+      diagram: 'adj4',
+      selfNote: 'Checks only Up, Down, Left, Right (no diagonals). Never counts itself.',
+      explain: (c) => `Counts orthogonally adjacent ${COLORS[c.targetColor].name} cards (cross) and multiplies by ${c.value}.`,
+      example: (c) => `Example: Placed next to 2 orthogonal ${COLORS[c.targetColor].name} cards → 2 × ${c.value} = +${2 * c.value} pts.`,
+      badge: (c) => `×${c.value} ADJ4`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} adj-4`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards orthogonally adjacent.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        return c.value * pop36(m.cmLo[t] & ADJ4_LO[cell], m.cmHi[t] & ADJ4_HI[cell]);
+      }
+    },
+    row_col_color: {
+      token: 'rc',
+      group: 'Spatial / Neighbors',
+      label: 'Same Row & Column — Count Color',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Card (+V)',
+      diagram: 'rowcol',
+      selfNote: 'Checks the entire row and column of the placed square (includes itself if its color matches).',
+      explain: (c) => `Counts ${COLORS[c.targetColor].name} cards in the same row and column and multiplies by ${c.value}.`,
+      example: (c) => `Example: 3 ${COLORS[c.targetColor].name} cards in same row & column → 3 × ${c.value} = +${3 * c.value} pts.`,
+      badge: (c) => `×${c.value} R+C`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} row+col`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards in the same row and column.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        const addLo = c.color === t ? BIT_LO[cell] : 0;
+        const addHi = c.color === t ? BIT_HI[cell] : 0;
+        return c.value * pop36((m.cmLo[t] | addLo) & ROW_COL_LO[cell], (m.cmHi[t] | addHi) & ROW_COL_HI[cell]);
+      }
+    },
+    board_unique_colors: {
+      token: 'uniq',
+      group: 'Board-Wide',
+      label: 'Entire Board — Unique Colors',
+      spatial: false,
+      needsVal: true,
+      needsTarget: false,
+      valLabel: 'Points per Unique Color (+V)',
+      diagram: 'board',
+      selfNote: 'Counts distinct colors on the board after placement (includes this card\'s own color).',
+      explain: (c) => `Counts how many distinct colors exist on the 6×6 board and multiplies by ${c.value}.`,
+      example: (c) => `Example: 4 distinct colors on the board after placement → 4 × ${c.value} = +${4 * c.value} pts.`,
+      badge: (c) => `×${c.value} DIFF`,
+      short: (c) => `${c.value}× distinct colors`,
+      text: (c) => `Scores ${c.value}× the number of distinct colors on the board.`,
+      eval: (cell, c, m) => {
+        let u = 0;
+        for (let k = 0; k < 5; k++) {
+          const lo = m.cmLo[k] | (c.color === k ? BIT_LO[cell] : 0);
+          const hi = m.cmHi[k] | (c.color === k ? BIT_HI[cell] : 0);
+          if (lo || hi) u++;
+        }
+        return c.value * u;
+      }
+    },
+    adj8_empty: {
+      token: 'empty8',
+      group: 'Spatial / Neighbors',
+      label: 'Surrounding 8 — Empty Squares',
+      spatial: true,
+      needsVal: true,
+      needsTarget: false,
+      valLabel: 'Points per Empty Neighbor (+V)',
+      diagram: 'empty8',
+      selfNote: 'Checks only the up to 8 surrounding squares for empty tiles. Never counts itself.',
+      explain: (c) => `Scores +${c.value} for each empty square among the 8 surrounding squares.`,
+      example: (c) => `Example: Placed in an open center with 6 empty neighbors → 6 × ${c.value} = +${6 * c.value} pts.`,
+      badge: (c) => `×${c.value} EMPTY`,
+      short: (c) => `+${c.value} per empty adj-8`,
+      text: (c) => `Scores +${c.value} for each empty square in the 8 surrounding squares.`,
+      eval: (cell, c, m) => c.value * pop36(ADJ8_LO[cell] & ((~m.occLo) & MASK18), ADJ8_HI[cell] & ((~m.occHi) & MASK18))
+    },
+    pair_bonus: {
+      token: 'pair',
+      group: 'Spatial / Neighbors',
+      label: 'Surrounding 8 — Neighbor Pair Bonus',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Bonus Points (+V)',
+      diagram: 'adj8',
+      selfNote: 'Binary bonus: triggers once if at least 1 matching neighbor is in the 8 surrounding squares (never counts itself).',
+      explain: (c) => `Scores a flat +${c.value} bonus if adjacent (8-way) to at least one ${COLORS[c.targetColor].name} card.`,
+      example: (c) => `Example: Touching ≥1 ${COLORS[c.targetColor].name} neighbor → +${c.value} pts (otherwise 0).`,
+      badge: (c) => `+${c.value} PAIR`,
+      short: (c) => `+${c.value} if adj-8 ${COLORS[c.targetColor].name}`,
+      text: (c) => `Scores +${c.value} if adjacent (8-way) to at least one ${COLORS[c.targetColor].name} card.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        return ((m.cmLo[t] & ADJ8_LO[cell]) || (m.cmHi[t] & ADJ8_HI[cell])) ? c.value : 0;
+      }
+    },
+    board_anti_color: {
+      token: 'anti',
+      group: 'Board-Wide',
+      label: 'Entire Board — Color Penalty (Anti-Color)',
+      spatial: false,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Penalty per Card (-V)',
+      diagram: 'anti',
+      selfNote: 'Counts all matching cards on the board after placement (includes itself if its color matches) and subtracts V per card.',
+      explain: (c) => `Loses -${c.value} points for each ${COLORS[c.targetColor].name} card on the entire 6×6 board.`,
+      example: (c) => `Example: 3 ${COLORS[c.targetColor].name} cards on board after placement → 3 × (-${c.value}) = -${3 * c.value} pts.`,
+      badge: (c) => `-${c.value} ANTI`,
+      short: (c) => `-${c.value}× ${COLORS[c.targetColor].name} board`,
+      text: (c) => `Scores -${c.value}× the number of ${COLORS[c.targetColor].name} cards on the entire board.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        const addLo = c.color === t ? BIT_LO[cell] : 0;
+        const addHi = c.color === t ? BIT_HI[cell] : 0;
+        return -c.value * pop36(m.cmLo[t] | addLo, m.cmHi[t] | addHi);
+      }
+    }
+  };
+
+  const TOKEN_TO_RULE = {};
+  Object.entries(CARD_RULES).forEach(([k, r]) => { TOKEN_TO_RULE[r.token] = k; });
+
+  const mkCard = (color, rule, value = 0, targetColor = 0) => ({ color, rule, value, targetColor });
+  const cardSig = (c) => `${c.color}|${c.rule}|${c.value}|${c.targetColor ?? 0}`;
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+
+  // =========================================================================
+  // 2. COMPACT CAMPAIGN ENCODING (VERSIONED JSON + COMPACT TOKENS)
+  // =========================================================================
+  function encodeCard(c) {
+    const col = COLORS[c.color]?.code || 'R';
+    const r = CARD_RULES[c.rule];
+    if (!r) return `${col}:blank`;
+    if (!r.needsVal && !r.needsTarget) return `${col}:${r.token}`;
+    if (r.needsVal && !r.needsTarget) return `${col}:${r.token}:${c.value}`;
+    const tgt = COLORS[c.targetColor | 0]?.code || 'R';
+    return `${col}:${r.token}:${c.value}${tgt}`;
+  }
+
+  function decodeCard(tok) {
+    if (tok && typeof tok === 'object') {
+      return mkCard(tok.color | 0, CARD_RULES[tok.rule] ? tok.rule : 'blank', Number(tok.value) || 0, tok.targetColor | 0);
+    }
+    const parts = String(tok || '').trim().split(':');
+    const color = CHAR_TO_COLOR[(parts[0] || 'R').toUpperCase()] ?? 0;
+    const rawRule = (parts[1] || 'blank').trim();
+    const rule = TOKEN_TO_RULE[rawRule] || (CARD_RULES[rawRule] ? rawRule : 'blank');
+    const r = CARD_RULES[rule];
+    let value = 0, targetColor = 0;
+    const arg = (parts[2] || '').trim();
+    if (r.needsTarget && arg) {
+      const m = arg.match(/^(-?\d+)([RBGYP])$/i);
+      if (m) {
+        value = parseInt(m[1], 10) || 0;
+        targetColor = CHAR_TO_COLOR[m[2].toUpperCase()] ?? 0;
+      }
+    } else if (r.needsVal && arg) {
+      value = parseInt(arg, 10) || 0;
+    }
+    return mkCard(color, rule, value, targetColor);
+  }
+
+  function encodeBoard(starter) {
+    const out = [];
+    for (let i = 0; i < CELLS; i++) {
+      if (starter[i] >= 0 && COLORS[starter[i]]) {
+        out.push(COORDS[i] + COLORS[starter[i]].code);
+      }
+    }
+    return out.join(',');
+  }
+
+  function decodeBoard(src, size = 6) {
+    const board = Array(CELLS).fill(-1);
+    if (Array.isArray(src)) {
+      if (src.length === 16) {
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) board[(r + 1) * GRID_N + (c + 1)] = src[r * 4 + c];
+        }
+        return board;
+      }
+      for (let i = 0; i < Math.min(CELLS, src.length); i++) board[i] = src[i];
+      return board;
+    }
+    if (typeof src === 'string' && src.trim()) {
+      const offset = size === 4 ? 1 : 0;
+      src.split(',').forEach(item => {
+        const m = item.trim().match(/^([A-F])([1-6])([RBGYP])$/i);
+        if (!m) return;
+        const c = (m[1].toUpperCase().charCodeAt(0) - 65) + offset;
+        const r = (parseInt(m[2], 10) - 1) + offset;
+        const col = CHAR_TO_COLOR[m[3].toUpperCase()];
+        if (r >= 0 && r < GRID_N && c >= 0 && c < GRID_N && col !== undefined) {
+          board[r * GRID_N + c] = col;
+        }
+      });
+    }
+    return board;
+  }
+
+  function encodeLevel(lv) {
+    return {
+      id: lv.id || ('lvl_' + Math.random().toString(36).slice(2, 7)),
+      name: lv.name || 'Untitled',
+      size: GRID_N,
+      seq: lv.turnSeq.join(''),
+      board: encodeBoard(lv.starter),
+      p: lv.pHand.map(encodeCard),
+      c: lv.cHand.map(encodeCard)
+    };
+  }
+
+  function decodeLevel(raw, idx = 0) {
+    const id = String(raw.id || `lvl_${String(idx + 1).padStart(2, '0')}`);
+    const name = String(raw.name || `Level ${idx + 1}`);
+    const starter = decodeBoard(raw.board !== undefined ? raw.board : raw.starter, raw.size || 6);
+    const turnSeq = typeof raw.seq === 'string'
+      ? raw.seq.toUpperCase().split('').filter(ch => ch === 'P' || ch === 'C')
+      : (Array.isArray(raw.turnSeq) ? raw.turnSeq.filter(ch => ch === 'P' || ch === 'C') : []);
+    const pHand = (Array.isArray(raw.p) ? raw.p : (raw.pHand || [])).map(decodeCard);
+    const cHand = (Array.isArray(raw.c) ? raw.c : (raw.cHand || [])).map(decodeCard);
+    return { id, name, starter, turnSeq, pHand, cHand };
+  }
+
+  function encodeCampaign(levels) {
+    return { version: 1, levels: levels.map(encodeLevel) };
+  }
+
+  function levelHash(lv) {
+    const e = encodeLevel(lv);
+    return `${e.seq}|${e.board}|${e.p.join(';')}|${e.c.join(';')}`;
+  }
+
+  // Calibrated Default Campaign (All 7 levels strictly winnable > 0 under exact optimal play)
+  const DEFAULT_CAMPAIGN_DATA = {
+    version: 1,
+    levels: [
+      {
+        id: 'lvl_01_spark',
+        name: 'First Spark',
+        size: 6,
+        seq: 'PCPC',
+        board: 'C3R,E3B,B4R,D4R',
+        p: ['R:adj8:3R', 'B:flat:2'],
+        c: ['B:board:2R', 'B:flat:2']
+      },
+      {
+        id: 'lvl_02_center',
+        name: 'Center Control',
+        size: 6,
+        seq: 'PCPCPC',
+        board: 'C3R,D4B',
+        p: ['R:blank', 'R:adj8:3R', 'B:board:2R'],
+        c: ['B:blank', 'B:adj8:3B', 'R:flat:5']
+      },
+      {
+        id: 'lvl_03_tempo',
+        name: 'Double Tempo',
+        size: 6,
+        seq: 'PCCPPC',
+        board: 'C3R,E3R,D2B,D4B',
+        p: ['R:blank', 'R:adj8:3R', 'G:board:2R'],
+        c: ['B:blank', 'B:adj8:3B', 'G:flat:6']
+      },
+      {
+        id: 'lvl_04_crossfire',
+        name: 'Crossfire',
+        size: 6,
+        seq: 'CPPCPC',
+        board: 'C2R,B3B,E4B,C5R',
+        p: ['R:adj4:3R', 'R:rc:2R', 'B:flat:3'],
+        c: ['B:adj4:3B', 'G:rc:2R', 'G:flat:2']
+      },
+      {
+        id: 'lvl_05_chroma',
+        name: 'Chroma Harvest',
+        size: 6,
+        seq: 'PCPCCP',
+        board: 'B2Y,C3P,D4B,E5G',
+        p: ['R:uniq:2', 'G:pair:6P', 'Y:adj8:3P'],
+        c: ['P:uniq:2', 'B:pair:5Y', 'G:flat:4']
+      },
+      {
+        id: 'lvl_06_corners',
+        name: 'Quiet Corners',
+        size: 6,
+        seq: 'PPCCPC',
+        board: 'C3R,D3G,C4G,D4R',
+        p: ['G:empty8:1', 'Y:anti:1R', 'R:adj8:3G'],
+        c: ['R:empty8:1', 'B:anti:2G', 'G:flat:8']
+      },
+      {
+        id: 'lvl_07_grandmaster',
+        name: 'Grandmaster 6×6',
+        size: 6,
+        seq: 'CPCPPCP',
+        board: 'B2R,E2B,C3G,D4R,B5P,E5G',
+        p: ['R:blank', 'R:adj8:2R', 'P:board:2R', 'Y:pair:5G'],
+        c: ['B:adj8:2R', 'G:rc:2G', 'R:board:2R']
+      }
+    ]
+  };
+
+  // =========================================================================
+  // 3. STORAGE & MODE STATE
+  // =========================================================================
+  const KEY_CAMPAIGN = 'gridcard_campaign_v1';
+  const KEY_PROGRESS = 'gridcard_progress_v1';
+  const KEY_SOLVE_CACHE = 'gridcard_solve_cache_v1';
+
+  let campaign = [];
+  let progress = { completedIds: [], currentId: null };
+  let solveCache = {};
+  let currentLevelIdx = 0;
+  let isDevMode = new URLSearchParams(window.location.search).get('dev') === '1';
+
+  function loadStorage() {
+    try {
+      const rawCamp = localStorage.getItem(KEY_CAMPAIGN);
+      if (rawCamp) {
+        const parsed = JSON.parse(rawCamp);
+        if (parsed && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
+          campaign = parsed.levels.map((lv, i) => decodeLevel(lv, i));
+        }
+      }
+    } catch (_) {}
+    if (!campaign.length) {
+      campaign = DEFAULT_CAMPAIGN_DATA.levels.map((lv, i) => decodeLevel(lv, i));
+    }
+
+    try {
+      const rawProg = localStorage.getItem(KEY_PROGRESS);
+      if (rawProg) {
+        const p = JSON.parse(rawProg);
+        if (p && Array.isArray(p.completedIds)) progress = p;
+      }
+    } catch (_) {}
+
+    try {
+      const rawCache = localStorage.getItem(KEY_SOLVE_CACHE);
+      if (rawCache) solveCache = JSON.parse(rawCache) || {};
+    } catch (_) {}
+  }
+
+  function saveCampaign() {
+    try {
+      localStorage.setItem(KEY_CAMPAIGN, JSON.stringify(encodeCampaign(campaign)));
+    } catch (_) {}
+  }
+
+  function saveProgress() {
+    try {
+      localStorage.setItem(KEY_PROGRESS, JSON.stringify(progress));
+    } catch (_) {}
+  }
+
+  function saveSolveCache() {
+    try {
+      localStorage.setItem(KEY_SOLVE_CACHE, JSON.stringify(solveCache));
+    } catch (_) {}
+  }
+
+  function setDevMode(flag) {
+    isDevMode = Boolean(flag);
+    document.body.classList.toggle('dev-mode', isDevMode);
+    document.getElementById('btnModeToggle').textContent = isDevMode ? 'DEV ✓' : 'DEV';
+    if (!isDevMode) {
+      ['progModal', 'engineModal', 'builderModal'].forEach(id => {
+        document.getElementById(id).classList.remove('open');
+      });
+      hintState = null;
+      if (game) {
+        renderHands();
+        renderBoard();
+      }
+    }
+  }
+
+  // =========================================================================
+  // 4. EXACT NEGAMAX ALPHA-BETA SOLVER (6x6 / 36-BIT SPLIT BITBOARDS)
+  // =========================================================================
+  function getWorkerSource() {
+    return `
+      const N = 6, CELLS = 36, MASK18 = 0x3FFFF;
+      const POP16 = new Uint8Array(65536);
+      for (let i = 1; i < 65536; i++) POP16[i] = POP16[i >> 1] + (i & 1);
+      const pop36 = (lo, hi) => POP16[lo & 0xFFFF] + POP16[lo >>> 16] + POP16[hi & 0xFFFF] + POP16[hi >>> 16];
+
+      const BIT_LO = new Int32Array(CELLS), BIT_HI = new Int32Array(CELLS);
+      for (let i = 0; i < CELLS; i++) {
+        BIT_LO[i] = i < 18 ? (1 << i) : 0;
+        BIT_HI[i] = i >= 18 ? (1 << (i - 18)) : 0;
+      }
+
+      const ADJ8_LO = new Int32Array(CELLS), ADJ8_HI = new Int32Array(CELLS);
+      const ADJ4_LO = new Int32Array(CELLS), ADJ4_HI = new Int32Array(CELLS);
+      const ROW_COL_LO = new Int32Array(CELLS), ROW_COL_HI = new Int32Array(CELLS);
+      for (let idx = 0; idx < CELLS; idx++) {
+        const r = Math.floor(idx / N), c = idx % N;
+        let m8Lo = 0, m8Hi = 0, m4Lo = 0, m4Hi = 0, rcLo = 0, rcHi = 0;
+        for (let i = 0; i < CELLS; i++) {
+          const rr = Math.floor(i / N), cc = i % N;
+          const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
+          if (dr <= 1 && dc <= 1 && i !== idx) { m8Lo |= BIT_LO[i]; m8Hi |= BIT_HI[i]; }
+          if (dr + dc === 1) { m4Lo |= BIT_LO[i]; m4Hi |= BIT_HI[i]; }
+          if (rr === r || cc === c) { rcLo |= BIT_LO[i]; rcHi |= BIT_HI[i]; }
+        }
+        ADJ8_LO[idx] = m8Lo; ADJ8_HI[idx] = m8Hi;
+        ADJ4_LO[idx] = m4Lo; ADJ4_HI[idx] = m4Hi;
+        ROW_COL_LO[idx] = rcLo; ROW_COL_HI[idx] = rcHi;
+      }
+
+      const SYMS = [];
+      for (let k = 0; k < 8; k++) {
+        const p = new Uint8Array(CELLS);
+        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+          let rr = r, cc = c;
+          if (k & 4) cc = (N - 1) - cc;
+          for (let t = 0; t < (k & 3); t++) { const nr = cc, nc = (N - 1) - rr; rr = nr; cc = nc; }
+          p[r * N + c] = rr * N + cc;
+        }
+        SYMS.push(p);
+      }
+
+      let seed = 0x9e3779b9;
+      function rand32() {
+        seed ^= seed << 13; seed >>>= 0;
+        seed ^= seed >>> 17; seed >>>= 0;
+        seed ^= seed << 5; seed >>>= 0;
+        return seed >>> 0;
+      }
+      const Z_CELL_A = new Uint32Array(CELLS * 6), Z_CELL_B = new Uint32Array(CELLS * 6);
+      for (let i = 0; i < CELLS * 6; i++) { Z_CELL_A[i] = rand32(); Z_CELL_B[i] = rand32(); }
+      const Z_PLY_A = new Uint32Array(40), Z_PLY_B = new Uint32Array(40);
+      for (let i = 0; i < 40; i++) { Z_PLY_A[i] = rand32(); Z_PLY_B[i] = rand32(); }
+
+      function isSpatial(rule) {
+        return rule === 'adj8_color' || rule === 'adj4_color' || rule === 'row_col_color' || rule === 'adj8_empty' || rule === 'pair_bonus';
+      }
+
+      function evalCard(cell, card, occLo, occHi, cmLo, cmHi) {
+        const v = card.value, col = card.color, t = card.targetColor | 0;
+        switch (card.rule) {
+          case 'blank': return 0;
+          case 'flat': return v;
+          case 'board_color': {
+            const aLo = col === t ? BIT_LO[cell] : 0;
+            const aHi = col === t ? BIT_HI[cell] : 0;
+            return v * pop36(cmLo[t] | aLo, cmHi[t] | aHi);
+          }
+          case 'adj8_color':
+            return v * pop36(cmLo[t] & ADJ8_LO[cell], cmHi[t] & ADJ8_HI[cell]);
+          case 'adj4_color':
+            return v * pop36(cmLo[t] & ADJ4_LO[cell], cmHi[t] & ADJ4_HI[cell]);
+          case 'row_col_color': {
+            const aLo = col === t ? BIT_LO[cell] : 0;
+            const aHi = col === t ? BIT_HI[cell] : 0;
+            return v * pop36((cmLo[t] | aLo) & ROW_COL_LO[cell], (cmHi[t] | aHi) & ROW_COL_HI[cell]);
+          }
+          case 'board_unique_colors': {
+            let u = 0;
+            for (let k = 0; k < 5; k++) {
+              const lo = cmLo[k] | (col === k ? BIT_LO[cell] : 0);
+              const hi = cmHi[k] | (col === k ? BIT_HI[cell] : 0);
+              if (lo || hi) u++;
+            }
+            return v * u;
+          }
+          case 'adj8_empty':
+            return v * pop36(ADJ8_LO[cell] & ((~occLo) & MASK18), ADJ8_HI[cell] & ((~occHi) & MASK18));
+          case 'pair_bonus':
+            return ((cmLo[t] & ADJ8_LO[cell]) || (cmHi[t] & ADJ8_HI[cell])) ? v : 0;
+          case 'board_anti_color': {
+            const aLo = col === t ? BIT_LO[cell] : 0;
+            const aHi = col === t ? BIT_HI[cell] : 0;
+            return -v * pop36(cmLo[t] | aLo, cmHi[t] | aHi);
+          }
+          default: return 0;
+        }
+      }
+
+      function solve(req) {
+        const t0 = performance.now();
+        let deadline = t0 + (req.timeBudget || 2000);
+        const turnSeq = req.turnSeq;
+        const T = turnSeq.length;
+        const startOccLo = req.occLo | 0, startOccHi = req.occHi | 0;
+        const cmLo = new Int32Array(req.cmLo);
+        const cmHi = new Int32Array(req.cmHi);
+        const cells = new Int8Array(CELLS);
+        for (let i = 0; i < CELLS; i++) {
+          let found = 5;
+          for (let k = 0; k < 5; k++) {
+            if ((cmLo[k] & BIT_LO[i]) || (cmHi[k] & BIT_HI[i])) { found = k; break; }
+          }
+          cells[i] = found;
+        }
+
+        const typesP = req.typesP, typesC = req.typesC;
+        const cntP = new Uint8Array(req.cntP), cntC = new Uint8Array(req.cntC);
+        const zPA = new Uint32Array(typesP.length * 37), zPB = new Uint32Array(typesP.length * 37);
+        const zCA = new Uint32Array(typesC.length * 37), zCB = new Uint32Array(typesC.length * 37);
+        for (let i = 0; i < zPA.length; i++) { zPA[i] = rand32(); zPB[i] = rand32(); }
+        for (let i = 0; i < zCA.length; i++) { zCA[i] = rand32(); zCB[i] = rand32(); }
+
+        if (T === 0) {
+          return { requestId: req.requestId, status: 'EXACT', value: 0, rootOwner: 'P', candidates: [], pv: [], nodes: 0, ttHits: 0, elapsedMs: 0 };
+        }
+
+        let nodes = 0, ttHits = 0, aborted = false;
+        const TT = new Map();
+        const EXACT = 0, LOWER = 1, UPPER = 2;
+
+        function hash(ply) {
+          let ha = Z_PLY_A[ply], hb = Z_PLY_B[ply];
+          for (let i = 0; i < CELLS; i++) { const idx = i * 6 + cells[i]; ha ^= Z_CELL_A[idx]; hb ^= Z_CELL_B[idx]; }
+          for (let i = 0; i < cntP.length; i++) { const idx = i * 37 + cntP[i]; ha ^= zPA[idx]; hb ^= zPB[idx]; }
+          for (let i = 0; i < cntC.length; i++) { const idx = i * 37 + cntC[i]; ha ^= zCA[idx]; hb ^= zCB[idx]; }
+          return (ha * 4294967296) + hb;
+        }
+
+        function anySpatialLeft() {
+          for (let i = 0; i < cntP.length; i++) if (cntP[i] > 0 && isSpatial(typesP[i].rule)) return true;
+          for (let i = 0; i < cntC.length; i++) if (cntC[i] > 0 && isSpatial(typesC[i].rule)) return true;
+          return false;
+        }
+
+        function findFirstEmpty(occLo, occHi) {
+          const eLo = (~occLo) & MASK18, eHi = (~occHi) & MASK18;
+          for (let i = 0; i < CELLS; i++) {
+            if ((eLo & BIT_LO[i]) || (eHi & BIT_HI[i])) return i;
+          }
+          return -1;
+        }
+
+        function symOrbits(occLo, occHi) {
+          const stab = [];
+          for (let s = 1; s < 8; s++) {
+            const p = SYMS[s];
+            let ok = true;
+            for (let i = 0; i < CELLS; i++) if (cells[i] !== cells[p[i]]) { ok = false; break; }
+            if (ok) stab.push(p);
+          }
+          const reps = [];
+          let seenLo = 0, seenHi = 0;
+          for (let i = 0; i < CELLS; i++) {
+            const bLo = BIT_LO[i], bHi = BIT_HI[i];
+            if ((occLo & bLo) || (occHi & bHi) || (seenLo & bLo) || (seenHi & bHi)) continue;
+            reps.push(i);
+            seenLo |= bLo; seenHi |= bHi;
+            for (let s = 0; s < stab.length; s++) {
+              const j = stab[s][i];
+              seenLo |= BIT_LO[j]; seenHi |= BIT_HI[j];
+            }
+          }
+          return reps;
+        }
+
+        function negamax(ply, occLo, occHi, alpha, beta, depthLeft) {
+          if (ply === T || depthLeft === 0) return 0;
+          nodes++;
+          if ((nodes & 4095) === 0 && performance.now() > deadline) { aborted = true; return 0; }
+
+          const origAlpha = alpha;
+          const key = hash(ply);
+          const tt = TT.get(key);
+          if (tt !== undefined && tt.depth >= depthLeft) {
+            ttHits++;
+            if (tt.flag === EXACT) return tt.val;
+            if (tt.flag === LOWER && tt.val > alpha) alpha = tt.val;
+            else if (tt.flag === UPPER && tt.val < beta) beta = tt.val;
+            if (alpha >= beta) return tt.val;
+          }
+
+          const owner = turnSeq[ply];
+          const types = owner === 'P' ? typesP : typesC;
+          const cnt = owner === 'P' ? cntP : cntC;
+
+          if (ply === T - 1 || depthLeft === 1) {
+            const eLo = (~occLo) & MASK18, eHi = (~occHi) & MASK18;
+            const firstEmpty = findFirstEmpty(occLo, occHi);
+            let best = -1e9, bestCode = -1;
+            for (let ti = 0; ti < types.length; ti++) {
+              if (cnt[ti] === 0) continue;
+              const card = types[ti];
+              if (!isSpatial(card.rule)) {
+                const g = evalCard(firstEmpty, card, occLo, occHi, cmLo, cmHi);
+                if (g > best) { best = g; bestCode = (ti << 6) | firstEmpty; }
+              } else {
+                for (let cell = 0; cell < CELLS; cell++) {
+                  if (!((eLo & BIT_LO[cell]) || (eHi & BIT_HI[cell]))) continue;
+                  const g = evalCard(cell, card, occLo, occHi, cmLo, cmHi);
+                  if (g > best) { best = g; bestCode = (ti << 6) | cell; }
+                }
+              }
+            }
+            TT.set(key, { val: best, flag: EXACT, depth: depthLeft, bestCode });
+            return best;
+          }
+
+          const sameNext = (ply + 1 < T) && (turnSeq[ply + 1] === owner);
+          const spatialLeft = anySpatialLeft();
+          const cellList = spatialLeft ? symOrbits(occLo, occHi) : [findFirstEmpty(occLo, occHi)];
+
+          const moves = [];
+          const ttBest = tt ? tt.bestCode : -1;
+          for (let ti = 0; ti < types.length; ti++) {
+            if (cnt[ti] === 0) continue;
+            const card = types[ti];
+            for (let ci = 0; ci < cellList.length; ci++) {
+              const cell = cellList[ci];
+              const gain = evalCard(cell, card, occLo, occHi, cmLo, cmHi);
+              const code = (ti << 6) | cell;
+              moves.push({ ti, cell, gain, code, ord: (code === ttBest ? 100000 : 0) + gain });
+            }
+          }
+          moves.sort((a, b) => b.ord - a.ord);
+
+          let best = -1e9, bestCode = -1;
+          for (let m = 0; m < moves.length; m++) {
+            const mv = moves[m];
+            const card = types[mv.ti];
+            const bLo = BIT_LO[mv.cell], bHi = BIT_HI[mv.cell];
+            cnt[mv.ti]--; cmLo[card.color] |= bLo; cmHi[card.color] |= bHi; cells[mv.cell] = card.color;
+
+            let score;
+            if (sameNext) score = mv.gain + negamax(ply + 1, occLo | bLo, occHi | bHi, alpha - mv.gain, beta - mv.gain, depthLeft - 1);
+            else score = mv.gain - negamax(ply + 1, occLo | bLo, occHi | bHi, mv.gain - beta, mv.gain - alpha, depthLeft - 1);
+
+            cnt[mv.ti]++; cmLo[card.color] ^= bLo; cmHi[card.color] ^= bHi; cells[mv.cell] = 5;
+            if (aborted) return 0;
+            if (score > best) { best = score; bestCode = mv.code; }
+            if (score > alpha) alpha = score;
+            if (alpha >= beta) break;
+          }
+
+          if (!aborted) {
+            let flag = EXACT;
+            if (best <= origAlpha) flag = UPPER;
+            else if (best >= beta) flag = LOWER;
+            TT.set(key, { val: best, flag, depth: depthLeft, bestCode });
+          }
+          return best;
+        }
+
+        const rootOwner = turnSeq[0];
+        const rootSameNext = (T > 1) && (turnSeq[1] === rootOwner);
+        const rootTypes = rootOwner === 'P' ? typesP : typesC;
+        const rootCnt = rootOwner === 'P' ? cntP : cntC;
+        const rootSpatial = anySpatialLeft();
+        const rootCells = rootSpatial ? symOrbits(startOccLo, startOccHi) : [findFirstEmpty(startOccLo, startOccHi)];
+
+        let rootMoves = [];
+        for (let ti = 0; ti < rootTypes.length; ti++) {
+          if (rootCnt[ti] === 0) continue;
+          const card = rootTypes[ti];
+          for (let ci = 0; ci < rootCells.length; ci++) {
+            const cell = rootCells[ci];
+            const gain = evalCard(cell, card, startOccLo, startOccHi, cmLo, cmHi);
+            rootMoves.push({ ti, card, cell, gain, value: gain });
+          }
+        }
+        rootMoves.sort((a, b) => b.gain - a.gain);
+
+        let completedDepth = 0;
+        let finalCandidates = rootMoves.slice();
+
+        for (let depth = 1; depth <= T; depth++) {
+          aborted = false;
+          const curRes = [];
+          let bestRoot = -1e9;
+          for (let m = 0; m < rootMoves.length; m++) {
+            const mv = rootMoves[m];
+            const bLo = BIT_LO[mv.cell], bHi = BIT_HI[mv.cell];
+            rootCnt[mv.ti]--; cmLo[mv.card.color] |= bLo; cmHi[mv.card.color] |= bHi; cells[mv.cell] = mv.card.color;
+
+            let score;
+            if (T === 1 || depth === 1) {
+              score = mv.gain;
+            } else {
+              const rAlpha = (depth >= 5 && bestRoot > -1e8) ? (bestRoot - 4) : -1e9;
+              if (rootSameNext) {
+                score = mv.gain + negamax(1, startOccLo | bLo, startOccHi | bHi, rAlpha - mv.gain, 1e9, depth - 1);
+              } else {
+                score = mv.gain - negamax(1, startOccLo | bLo, startOccHi | bHi, -1e9, mv.gain - rAlpha, depth - 1);
+              }
+            }
+
+            rootCnt[mv.ti]++; cmLo[mv.card.color] ^= bLo; cmHi[mv.card.color] ^= bHi; cells[mv.cell] = 5;
+            if (aborted) break;
+            if (score > bestRoot) bestRoot = score;
+            curRes.push({ ti: mv.ti, card: mv.card, cell: mv.cell, gain: mv.gain, value: score });
+          }
+          if (aborted) break;
+          curRes.sort((a, b) => (b.value - a.value) || (b.gain - a.gain));
+          rootMoves = curRes;
+          finalCandidates = curRes;
+          completedDepth = depth;
+        }
+
+        const pv = [];
+        if (finalCandidates.length > 0 && completedDepth > 0) {
+          let curOccLo = startOccLo, curOccHi = startOccHi;
+          const first = finalCandidates[0];
+          pv.push({ player: rootOwner, card: first.card, cell: first.cell, gain: first.gain });
+          const fti = first.ti;
+          if (rootOwner === 'P') cntP[fti]--; else cntC[fti]--;
+          cmLo[first.card.color] |= BIT_LO[first.cell];
+          cmHi[first.card.color] |= BIT_HI[first.cell];
+          cells[first.cell] = first.card.color;
+          curOccLo |= BIT_LO[first.cell];
+          curOccHi |= BIT_HI[first.cell];
+
+          for (let p = 1; p < completedDepth && p < T; p++) {
+            const own = turnSeq[p];
+            const tps = own === 'P' ? typesP : typesC;
+            const ct = own === 'P' ? cntP : cntC;
+            const remDepth = completedDepth - p;
+
+            let chosenTi = -1, chosenCell = -1;
+            const entry = TT.get(hash(p));
+            if (entry && entry.flag === EXACT && entry.depth >= remDepth && entry.bestCode >= 0) {
+              const ti = entry.bestCode >> 6, cell = entry.bestCode & 63;
+              if (tps[ti] && ct[ti] > 0 && !((curOccLo & BIT_LO[cell]) || (curOccHi & BIT_HI[cell]))) {
+                chosenTi = ti;
+                chosenCell = cell;
+              }
+            }
+
+            if (chosenTi === -1) {
+              const sameNext = (p + 1 < T) && (turnSeq[p + 1] === own);
+              const spLeft = anySpatialLeft();
+              const orbs = spLeft ? symOrbits(curOccLo, curOccHi) : [findFirstEmpty(curOccLo, curOccHi)];
+              let bestScore = -1e9, bestGain = -1e9;
+              aborted = false;
+              deadline = performance.now() + 500;
+              for (let ti = 0; ti < tps.length; ti++) {
+                if (ct[ti] === 0) continue;
+                const card = tps[ti];
+                for (let ci = 0; ci < orbs.length; ci++) {
+                  const cell = orbs[ci];
+                  const gain = evalCard(cell, card, curOccLo, curOccHi, cmLo, cmHi);
+                  const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+                  ct[ti]--; cmLo[card.color] |= bLo; cmHi[card.color] |= bHi; cells[cell] = card.color;
+                  let score;
+                  if (p + 1 === T || remDepth === 1) score = gain;
+                  else if (sameNext) score = gain + negamax(p + 1, curOccLo | bLo, curOccHi | bHi, -1e9, 1e9, remDepth - 1);
+                  else score = gain - negamax(p + 1, curOccLo | bLo, curOccHi | bHi, -1e9, 1e9, remDepth - 1);
+                  ct[ti]++; cmLo[card.color] ^= bLo; cmHi[card.color] ^= bHi; cells[cell] = 5;
+                  if (aborted) break;
+                  if (score > bestScore || (score === bestScore && gain > bestGain)) {
+                    bestScore = score;
+                    bestGain = gain;
+                    chosenTi = ti;
+                    chosenCell = cell;
+                  }
+                }
+                if (aborted) break;
+              }
+            }
+
+            if (chosenTi === -1) break;
+            const card = tps[chosenTi];
+            const gain = evalCard(chosenCell, card, curOccLo, curOccHi, cmLo, cmHi);
+            pv.push({ player: own, card, cell: chosenCell, gain });
+            ct[chosenTi]--;
+            cmLo[card.color] |= BIT_LO[chosenCell];
+            cmHi[card.color] |= BIT_HI[chosenCell];
+            cells[chosenCell] = card.color;
+            curOccLo |= BIT_LO[chosenCell];
+            curOccHi |= BIT_HI[chosenCell];
+          }
+        }
+
+        const bestVal = finalCandidates[0] ? finalCandidates[0].value : 0;
+        return {
+          requestId: req.requestId,
+          status: completedDepth === T ? 'EXACT' : ('DEPTH-' + completedDepth),
+          value: rootOwner === 'P' ? bestVal : -bestVal,
+          rootOwner,
+          candidates: finalCandidates.slice(0, 10),
+          pv,
+          nodes, ttHits,
+          elapsedMs: Math.round(performance.now() - t0)
+        };
+      }
+
+      self.onmessage = (e) => self.postMessage(solve(e.data));
+    `;
+  }
+
+  let worker = null;
+  let reqSeq = 0;
+  const pendingCbs = new Map();
+
+  try {
+    const blob = new Blob([getWorkerSource()], { type: 'application/javascript' });
+    worker = new Worker(URL.createObjectURL(blob));
+    worker.onmessage = (e) => {
+      const cb = pendingCbs.get(e.data.requestId);
+      if (cb) { pendingCbs.delete(e.data.requestId); cb(e.data); }
+    };
+  } catch (_) { worker = null; }
+
+  function groupCards(hand) {
+    const map = new Map(), types = [], cnt = [];
+    for (const c of hand) {
+      if (c.played) continue;
+      const s = cardSig(c);
+      if (!map.has(s)) { map.set(s, types.length); types.push({ ...c, sig: s }); cnt.push(0); }
+      cnt[map.get(s)]++;
+    }
+    return { types, cnt };
+  }
+
+  function boardMasks(board) {
+    let occLo = 0, occHi = 0;
+    const cmLo = [0, 0, 0, 0, 0];
+    const cmHi = [0, 0, 0, 0, 0];
+    for (let i = 0; i < CELLS; i++) {
+      const col = board[i];
+      if (col >= 0) {
+        occLo |= BIT_LO[i]; occHi |= BIT_HI[i];
+        cmLo[col] |= BIT_LO[i]; cmHi[col] |= BIT_HI[i];
+      }
+    }
+    return { occLo, occHi, cmLo, cmHi };
+  }
+
+  function solvePosition(stateObj, cb, timeBudget = 2200) {
+    const requestId = ++reqSeq;
+    const gP = groupCards(stateObj.pHand);
+    const gC = groupCards(stateObj.cHand);
+    const masks = boardMasks(stateObj.board);
+    const req = {
+      requestId,
+      timeBudget,
+      turnSeq: stateObj.turnSeq.slice(stateObj.ply),
+      occLo: masks.occLo, occHi: masks.occHi,
+      cmLo: masks.cmLo, cmHi: masks.cmHi,
+      typesP: gP.types, cntP: gP.cnt,
+      typesC: gC.types, cntC: gC.cnt
+    };
+    const baseDiff = stateObj.pScore - stateObj.cScore;
+    const wrap = (res) => {
+      res.value = baseDiff + res.value;
+      res.candidates = (res.candidates || []).map(c => ({
+        ...c,
+        value: baseDiff + (res.rootOwner === 'P' ? c.value : -c.value)
+      }));
+      cb(res);
+    };
+
+    if (worker) {
+      pendingCbs.set(requestId, wrap);
+      worker.postMessage(req);
+    } else {
+      const own = req.turnSeq[0];
+      const types = own === 'P' ? gP.types : gC.types;
+      const cands = [];
+      for (const card of types) {
+        for (let cell = 0; cell < CELLS; cell++) {
+          if ((masks.occLo & BIT_LO[cell]) || (masks.occHi & BIT_HI[cell])) continue;
+          const gain = CARD_RULES[card.rule].eval(cell, card, masks);
+          cands.push({ card, cell, gain, value: gain });
+        }
+      }
+      cands.sort((a, b) => b.value - a.value);
+      const bv = cands[0] ? cands[0].value : 0;
+      wrap({ requestId, status: 'FALLBACK', value: own === 'P' ? bv : -bv, rootOwner: own, candidates: cands.slice(0, 10), pv: [], nodes: cands.length, ttHits: 0, elapsedMs: 1 });
+    }
+  }
+
+  function isLevelValid(lv) {
+    const needP = lv.turnSeq.filter(x => x === 'P').length;
+    const needC = lv.turnSeq.filter(x => x === 'C').length;
+    const empty = lv.starter.filter(x => x === -1).length;
+    return lv.pHand.length === needP && lv.cHand.length === needC && (needP + needC) > 0 && (needP + needC) <= empty;
+  }
+
+  function solveLevelInitial(lv, cb, timeBudget = 3200) {
+    const temp = {
+      board: lv.starter.slice(),
+      turnSeq: lv.turnSeq.slice(),
+      ply: 0, pScore: 0, cScore: 0,
+      pHand: lv.pHand.map(c => ({ ...c, played: false })),
+      cHand: lv.cHand.map(c => ({ ...c, played: false }))
+    };
+    solvePosition(temp, (res) => {
+      solveCache[levelHash(lv)] = { status: res.status, value: res.value, elapsedMs: res.elapsedMs };
+      saveSolveCache();
+      cb(res);
+    }, timeBudget);
+  }
+
+  // =========================================================================
+  // 5. GAME STATE, AUTO-ADVANCE & CORE PLAY LOGIC
+  // =========================================================================
+  let activeLevel = null;
+  let game = null;
+  let selectedCardIdx = null;
+  let hoveredCell = null;
+  let hintState = null;
+  let cpuPickingIdx = null;
+  let lastPop = null;
+  let cpuTimer = null;
+  let autoAdvanceTimer = null;
+
+  function clearTimers() {
+    clearTimeout(cpuTimer);
+    clearTimeout(autoAdvanceTimer);
+    cpuTimer = null;
+    autoAdvanceTimer = null;
+  }
+
+  function loadLevelByIndex(idx) {
+    if (!campaign.length) return;
+    currentLevelIdx = Math.max(0, Math.min(campaign.length - 1, idx));
+    const lv = campaign[currentLevelIdx];
+    progress.currentId = lv.id;
+    saveProgress();
+    loadLevel(lv);
+  }
+
+  function loadLevel(lv) {
+    clearTimers();
+    activeLevel = clone(lv);
+    const board = lv.starter.slice();
+    const meta = board.map(col =>
+      col >= 0
+        ? { color: col, owner: 'S', rule: 'blank', value: 0, targetColor: 0, pts: null }
+        : null
+    );
+    game = {
+      board,
+      meta,
+      turnSeq: lv.turnSeq.slice(),
+      ply: 0,
+      pScore: 0,
+      cScore: 0,
+      pHand: lv.pHand.map(c => ({ ...c, played: false })),
+      cHand: lv.cHand.map(c => ({ ...c, played: false })),
+      history: []
+    };
+    selectedCardIdx = null;
+    hoveredCell = null;
+    hintState = null;
+    cpuPickingIdx = null;
+    lastPop = null;
+    renderAll();
+    maybeRunCPU();
+  }
+
+  function snapshot() {
+    return {
+      board: game.board.slice(),
+      meta: clone(game.meta),
+      turnSeq: game.turnSeq.slice(),
+      ply: game.ply,
+      pScore: game.pScore,
+      cScore: game.cScore,
+      pHand: clone(game.pHand),
+      cHand: clone(game.cHand)
+    };
+  }
+
+  function applyMove(owner, cardIdx, cell) {
+    if (game.ply >= game.turnSeq.length) return;
+    if (game.turnSeq[game.ply] !== owner) return;
+    if (game.board[cell] !== -1) return;
+
+    const hand = owner === 'P' ? game.pHand : game.cHand;
+    const card = hand[cardIdx];
+    if (!card || card.played) return;
+
+    if (owner === 'P') {
+      game.history.push(snapshot());
+    }
+
+    const masks = boardMasks(game.board);
+    const pts = CARD_RULES[card.rule].eval(cell, card, masks);
+
+    card.played = true;
+    game.board[cell] = card.color;
+    game.meta[cell] = {
+      color: card.color,
+      owner,
+      rule: card.rule,
+      value: card.value,
+      targetColor: card.targetColor,
+      pts
+    };
+
+    if (owner === 'P') game.pScore += pts;
+    else game.cScore += pts;
+
+    game.ply++;
+    selectedCardIdx = null;
+    hoveredCell = null;
+    hintState = null;
+    cpuPickingIdx = null;
+    lastPop = { cell, pts };
+
+    renderAll();
+    setTimeout(() => {
+      if (lastPop && lastPop.cell === cell) lastPop = null;
+    }, 850);
+
+    if (game.ply >= game.turnSeq.length) {
+      handleLevelFinished();
+    } else {
+      maybeRunCPU();
+    }
+  }
+
+  function handleLevelFinished() {
+    const won = game.pScore > game.cScore; // Strict win required — draw is NOT sufficient
+    if (won) {
+      if (!progress.completedIds.includes(activeLevel.id)) {
+        progress.completedIds.push(activeLevel.id);
+        saveProgress();
+      }
+      const hasNext = currentLevelIdx + 1 < campaign.length;
+      if (hasNext) {
+        const nextIdx = currentLevelIdx + 1;
+        autoAdvanceTimer = setTimeout(() => {
+          loadLevelByIndex(nextIdx);
+        }, 1350);
+      }
+    } else {
+      // Auto-retry on draw or loss after a brief pause so the final score is visible
+      autoAdvanceTimer = setTimeout(() => {
+        loadLevel(activeLevel);
+      }, 1600);
+    }
+    renderOutcome();
+  }
+
+  function maybeRunCPU() {
+    clearTimeout(cpuTimer);
+    if (game.ply >= game.turnSeq.length) return;
+    if (game.turnSeq[game.ply] !== 'C') return;
+
+    const expectedPly = game.ply;
+    solvePosition(game, (res) => {
+      if (game.ply !== expectedPly || game.turnSeq[game.ply] !== 'C') return;
+      if (!res.candidates || !res.candidates.length) return;
+
+      const best = res.candidates[0];
+      let idx = game.cHand.findIndex(c => !c.played && cardSig(c) === cardSig(best.card));
+      if (idx === -1) idx = game.cHand.findIndex(c => !c.played);
+      if (idx === -1) return;
+
+      cpuPickingIdx = idx;
+      renderHands();
+
+      cpuTimer = setTimeout(() => {
+        if (game.ply === expectedPly && game.turnSeq[game.ply] === 'C') {
+          applyMove('C', idx, best.cell);
+        }
+      }, 380);
+    });
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  // =========================================================================
+  // 6. MINIMAL UI RENDERING
+  // =========================================================================
+  function renderAll() {
+    renderTopbar();
+    renderSequence();
+    renderHands();
+    renderBoard();
+    renderOutcome();
+  }
+
+  function renderTopbar() {
+    document.getElementById('levelPill').textContent = `${currentLevelIdx + 1} / ${campaign.length}`;
+    document.getElementById('levelNameLbl').textContent = activeLevel ? activeLevel.name : '';
+    document.getElementById('pScoreEl').textContent = game.pScore;
+    document.getElementById('cScoreEl').textContent = game.cScore;
+
+    const isOver = game.ply >= game.turnSeq.length;
+    const owner = isOver ? null : game.turnSeq[game.ply];
+
+    document.getElementById('btnUndo').disabled = game.history.length === 0;
+    document.getElementById('btnHint').disabled = isOver || owner !== 'P';
+  }
+
+  function renderSequence() {
+    const bar = document.getElementById('seqBar');
+    bar.innerHTML = '';
+    game.turnSeq.forEach((who, i) => {
+      const sq = document.createElement('div');
+      let cls = 'seq-sq ' + (who === 'P' ? 'p' : 'c');
+      if (i < game.ply) cls += ' done';
+      else if (i === game.ply) cls += ' current';
+      sq.className = cls;
+      bar.appendChild(sq);
+    });
+  }
+
+  function renderHands() {
+    if (!game) return;
+    const isPlayerTurn = game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P';
+
+    const pGrid = document.getElementById('pCardsGrid');
+    pGrid.innerHTML = '';
+    game.pHand.forEach((card, i) => {
+      const r = CARD_RULES[card.rule];
+      const btn = document.createElement('button');
+      let cls = `play-card c-${card.color}`;
+      if (card.played) cls += ' played';
+      else if (isPlayerTurn) cls += ' clickable';
+      if (!card.played && selectedCardIdx === i) cls += ' selected';
+      if (!card.played && hintState && hintState.cardIdx === i) cls += ' hint-ring';
+      btn.className = cls;
+      btn.disabled = card.played || !isPlayerTurn;
+      btn.innerHTML = `
+        <div class="card-top">
+          <span class="card-color-lbl">${COLORS[card.color].upper}</span>
+          <span class="card-badge">${r.badge(card)}</span>
+        </div>
+        <div class="card-text">${r.text(card)}</div>
+      `;
+      if (!card.played && isPlayerTurn) {
+        btn.onclick = () => {
+          selectedCardIdx = selectedCardIdx === i ? null : i;
+          hoveredCell = null;
+          lastPop = null;
+          renderHands();
+          renderBoard();
+        };
+      }
+      pGrid.appendChild(btn);
+    });
+
+    const cGrid = document.getElementById('cCardsGrid');
+    cGrid.innerHTML = '';
+    game.cHand.forEach((card, i) => {
+      const r = CARD_RULES[card.rule];
+      const div = document.createElement('div');
+      let cls = `play-card c-${card.color}`;
+      if (card.played) cls += ' played';
+      if (!card.played && cpuPickingIdx === i) cls += ' cpu-picking';
+      div.className = cls;
+      div.innerHTML = `
+        <div class="card-top">
+          <span class="card-color-lbl">${COLORS[card.color].upper}</span>
+          <span class="card-badge">${r.badge(card)}</span>
+        </div>
+        <div class="card-text">${r.text(card)}</div>
+      `;
+      cGrid.appendChild(div);
+    });
+  }
+
+  function renderBoard() {
+    if (!game) return;
+    const grid = document.getElementById('boardGrid');
+    grid.innerHTML = '';
+
+    const isOver = game.ply >= game.turnSeq.length;
+    const isPlayerTurn = !isOver && game.turnSeq[game.ply] === 'P';
+    const selCard = (isPlayerTurn && selectedCardIdx !== null && game.pHand[selectedCardIdx] && !game.pHand[selectedCardIdx].played)
+      ? game.pHand[selectedCardIdx]
+      : null;
+
+    const masks = boardMasks(game.board);
+
+    for (let i = 0; i < CELLS; i++) {
+      const cellEl = document.createElement('div');
+      if (game.board[i] >= 0) {
+        const m = game.meta[i];
+        const isPop = lastPop && lastPop.cell === i;
+        cellEl.className = `cell filled c-${m.color}` + (isPop ? ' pop-in' : '');
+        const ownerCls = m.owner === 'P' ? 'p' : (m.owner === 'C' ? 'c' : 's');
+        const ptsBadge = m.pts === null
+          ? ''
+          : `<span class="cell-pts-badge">${m.pts >= 0 ? '+' : ''}${m.pts}</span>`;
+        cellEl.innerHTML = `
+          <div class="cell-top-row">
+            ${m.owner === 'S' ? '<span></span>' : `<span class="owner-dot ${ownerCls}"></span>`}
+            ${ptsBadge}
+          </div>
+          <span class="cell-coord">${COORDS[i]}</span>
+          ${isPop ? `<div class="float-pop">${lastPop.pts >= 0 ? '+' : ''}${lastPop.pts}</div>` : ''}
+        `;
+      } else {
+        let cls = 'cell empty';
+        if (selCard) cls += ' playable';
+        if (hintState && hintState.cell === i) cls += ' hint-ring';
+
+        let previewHtml = '';
+        if (selCard && hoveredCell === i) {
+          cls += ` preview c-${selCard.color}`;
+          const pts = CARD_RULES[selCard.rule].eval(i, selCard, masks);
+          previewHtml = `<div class="preview-pts">${pts >= 0 ? '+' : ''}${pts}</div>`;
+        }
+
+        cellEl.className = cls;
+        cellEl.innerHTML = `${previewHtml}<span class="cell-coord">${COORDS[i]}</span>`;
+
+        if (selCard) {
+          cellEl.onmouseenter = () => {
+            lastPop = null;
+            if (hoveredCell !== i) { hoveredCell = i; renderBoard(); }
+          };
+          cellEl.onmouseleave = () => {
+            if (hoveredCell === i) { hoveredCell = null; renderBoard(); }
+          };
+          cellEl.onclick = () => applyMove('P', selectedCardIdx, i);
+        }
+      }
+      grid.appendChild(cellEl);
+    }
+  }
+
+  function renderOutcome() {
+    const strip = document.getElementById('outcomeStrip');
+    if (game.ply < game.turnSeq.length) {
+      strip.innerHTML = '';
+      return;
+    }
+
+    const diff = game.pScore - game.cScore;
+    if (diff > 0) {
+      const hasNext = currentLevelIdx + 1 < campaign.length;
+      if (hasNext) {
+        strip.innerHTML = `
+          <div class="outcome-card win">
+            <div>
+              <span class="outcome-text">LEVEL CLEARED (+${diff})</span>
+              <span class="outcome-sub">Next level…</span>
+            </div>
+            <div class="outcome-actions">
+              <button class="btn btn-primary" id="outNextBtn">Next →</button>
+            </div>
+            <div class="advance-bar"></div>
+          </div>
+        `;
+        document.getElementById('outNextBtn').onclick = () => loadLevelByIndex(currentLevelIdx + 1);
+      } else {
+        strip.innerHTML = `
+          <div class="outcome-card win">
+            <div>
+              <span class="outcome-text">ALL ${campaign.length} LEVELS CLEARED</span>
+              <span class="outcome-sub">Final +${diff}</span>
+            </div>
+            <div class="outcome-actions">
+              <button class="btn btn-primary" id="outReplayAll">Play Again</button>
+            </div>
+          </div>
+        `;
+        document.getElementById('outReplayAll').onclick = () => {
+          progress.completedIds = [];
+          saveProgress();
+          loadLevelByIndex(0);
+        };
+      }
+    } else if (diff === 0) {
+      strip.innerHTML = `
+        <div class="outcome-card draw">
+          <div>
+            <span class="outcome-text">DRAW (${game.pScore} : ${game.cScore})</span>
+            <span class="outcome-sub">Win required · Retrying…</span>
+          </div>
+          <div class="outcome-actions">
+            <button class="btn" id="outUndoBtn">Undo</button>
+            <button class="btn btn-primary" id="outRetryBtn">Retry</button>
+          </div>
+          <div class="advance-bar"></div>
+        </div>
+      `;
+      document.getElementById('outUndoBtn').onclick = doUndo;
+      document.getElementById('outRetryBtn').onclick = () => loadLevel(activeLevel);
+    } else {
+      strip.innerHTML = `
+        <div class="outcome-card loss">
+          <div>
+            <span class="outcome-text">CPU WINS (${game.pScore} : ${game.cScore})</span>
+            <span class="outcome-sub">Retrying…</span>
+          </div>
+          <div class="outcome-actions">
+            <button class="btn" id="outUndoBtn">Undo</button>
+            <button class="btn btn-primary" id="outRetryBtn">Retry</button>
+          </div>
+          <div class="advance-bar"></div>
+        </div>
+      `;
+      document.getElementById('outUndoBtn').onclick = doUndo;
+      document.getElementById('outRetryBtn').onclick = () => loadLevel(activeLevel);
+    }
+  }
+
+  function doUndo() {
+    if (!game.history.length) return;
+    clearTimers();
+    const prev = game.history.pop();
+    Object.assign(game, prev);
+    selectedCardIdx = null;
+    hoveredCell = null;
+    hintState = null;
+    cpuPickingIdx = null;
+    renderAll();
+  }
+
+  // =========================================================================
+  // 7. DEV: CAMPAIGN PROGRESSION MANAGER
+  // =========================================================================
+  let verifyingAll = false;
+
+  function renderProgressionModal() {
+    const list = document.getElementById('progList');
+    list.innerHTML = '';
+
+    let verifiedWin = 0, verifiedFail = 0;
+    campaign.forEach((lv, idx) => {
+      const cached = solveCache[levelHash(lv)];
+      if (cached) {
+        if (cached.value > 0) verifiedWin++;
+        else verifiedFail++;
+      }
+
+      const row = document.createElement('div');
+      row.className = 'prog-row' + (idx === currentLevelIdx ? ' current' : '');
+
+      const seqHtml = lv.turnSeq.map(w => `<span class="prog-dot ${w === 'P' ? 'p' : 'c'}"></span>`).join('');
+      const valid = isLevelValid(lv);
+
+      let badgeHtml = `<span class="prog-badge">Unverified</span>`;
+      if (!valid) {
+        badgeHtml = `<span class="prog-badge bad">Invalid</span>`;
+      } else if (cached) {
+        if (cached.value > 0) badgeHtml = `<span class="prog-badge ok">WIN +${cached.value}</span>`;
+        else if (cached.value === 0) badgeHtml = `<span class="prog-badge draw">DRAW 0 (Fail)</span>`;
+        else badgeHtml = `<span class="prog-badge bad">LOSS ${cached.value}</span>`;
+      }
+
+      const clearedMark = progress.completedIds.includes(lv.id)
+        ? `<span style="color:var(--good);font-size:11px;" title="Cleared in play">✓</span>`
+        : '';
+
+      row.innerHTML = `
+        <div class="prog-num">#${idx + 1}</div>
+        <div class="prog-info">
+          <div class="prog-name">${lv.name} ${clearedMark}</div>
+          <div class="prog-id">${lv.id} · ${lv.pHand.length}v${lv.cHand.length} · ${lv.starter.filter(x => x >= 0).length} starter</div>
+        </div>
+        <div class="prog-seq-mini" title="${lv.turnSeq.join('')}">${seqHtml}</div>
+        <div>${badgeHtml}</div>
+        <div class="prog-acts">
+          <button class="btn" data-act="play" title="Play Level">Play</button>
+          <button class="btn" data-act="edit" title="Edit in Builder">Edit</button>
+          <button class="btn" data-act="verify" title="Verify Solvability">✓?</button>
+          <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''} title="Move Up">↑</button>
+          <button class="btn" data-act="down" ${idx === campaign.length - 1 ? 'disabled' : ''} title="Move Down">↓</button>
+          <button class="btn" data-act="dup" title="Duplicate">⧉</button>
+          <button class="btn" data-act="del" ${campaign.length <= 1 ? 'disabled' : ''} title="Delete">×</button>
+        </div>
+      `;
+
+      row.querySelector('[data-act="play"]').onclick = () => {
+        document.getElementById('progModal').classList.remove('open');
+        loadLevelByIndex(idx);
+      };
+      row.querySelector('[data-act="edit"]').onclick = () => {
+        document.getElementById('progModal').classList.remove('open');
+        openBuilderForIndex(idx);
+      };
+      row.querySelector('[data-act="verify"]').onclick = () => {
+        if (!isLevelValid(lv)) { toast('Level has move/card mismatch'); return; }
+        toast(`Solving Level #${idx + 1}…`);
+        solveLevelInitial(lv, () => { renderProgressionModal(); });
+      };
+      row.querySelector('[data-act="up"]').onclick = () => {
+        if (idx === 0) return;
+        const [item] = campaign.splice(idx, 1);
+        campaign.splice(idx - 1, 0, item);
+        if (currentLevelIdx === idx) currentLevelIdx = idx - 1;
+        else if (currentLevelIdx === idx - 1) currentLevelIdx = idx;
+        saveCampaign();
+        renderTopbar();
+        renderProgressionModal();
+      };
+      row.querySelector('[data-act="down"]').onclick = () => {
+        if (idx >= campaign.length - 1) return;
+        const [item] = campaign.splice(idx, 1);
+        campaign.splice(idx + 1, 0, item);
+        if (currentLevelIdx === idx) currentLevelIdx = idx + 1;
+        else if (currentLevelIdx === idx + 1) currentLevelIdx = idx;
+        saveCampaign();
+        renderTopbar();
+        renderProgressionModal();
+      };
+      row.querySelector('[data-act="dup"]').onclick = () => {
+        const copy = clone(lv);
+        copy.id = `${lv.id}_copy_${Math.random().toString(36).slice(2, 5)}`;
+        copy.name = `${lv.name} (Copy)`;
+        campaign.splice(idx + 1, 0, copy);
+        if (currentLevelIdx > idx) currentLevelIdx++;
+        saveCampaign();
+        renderTopbar();
+        renderProgressionModal();
+      };
+      row.querySelector('[data-act="del"]').onclick = () => {
+        if (campaign.length <= 1) return;
+        campaign.splice(idx, 1);
+        if (currentLevelIdx >= campaign.length) currentLevelIdx = campaign.length - 1;
+        saveCampaign();
+        loadLevelByIndex(currentLevelIdx);
+        renderProgressionModal();
+      };
+
+      list.appendChild(row);
+    });
+
+    const pill = document.getElementById('pSummaryPill');
+    pill.className = 'val-pill ' + (verifiedFail > 0 ? 'warn' : (verifiedWin === campaign.length ? 'ok' : ''));
+    pill.textContent = `${campaign.length} levels · ${verifiedWin} winnable · ${verifiedFail} draw/loss`;
+
+    document.getElementById('pJsonTa').value = JSON.stringify(encodeCampaign(campaign), null, 2);
+  }
+
+  function runVerifyAll() {
+    if (verifyingAll) return;
+    verifyingAll = true;
+    const btn = document.getElementById('pVerifyAll');
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
+
+    let i = 0;
+    const step = () => {
+      if (i >= campaign.length) {
+        verifyingAll = false;
+        btn.disabled = false;
+        btn.textContent = 'Verify All';
+        renderProgressionModal();
+        toast('Finished verifying campaign');
+        return;
+      }
+      const lv = campaign[i++];
+      if (!isLevelValid(lv)) { step(); return; }
+      btn.textContent = `Verifying ${i}/${campaign.length}…`;
+      solveLevelInitial(lv, () => {
+        renderProgressionModal();
+        step();
+      }, 2800);
+    };
+    step();
+  }
+
+  // =========================================================================
+  // 8. DEV: ENGINE INSPECTOR
+  // =========================================================================
+  function runEngineInspector() {
+    const eVal = document.getElementById('eVal');
+    const eStatus = document.getElementById('eStatus');
+    const eNodes = document.getElementById('eNodes');
+    const eTT = document.getElementById('eTT');
+    const eTime = document.getElementById('eTime');
+    const ePV = document.getElementById('ePV');
+    const tb = document.getElementById('eCands');
+
+    if (game.ply >= game.turnSeq.length) {
+      const diff = game.pScore - game.cScore;
+      eVal.textContent = `${diff >= 0 ? '+' : ''}${diff}`;
+      eVal.style.color = diff > 0 ? 'var(--good)' : (diff < 0 ? 'var(--bad)' : 'var(--gold)');
+      eStatus.textContent = 'FINISHED';
+      eNodes.textContent = '0';
+      eTT.textContent = '0';
+      eTime.textContent = '0 ms';
+      ePV.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">Game complete.</span>';
+      tb.innerHTML = '';
+      return;
+    }
+
+    eStatus.textContent = 'SOLVING…';
+    ePV.innerHTML = '';
+    tb.innerHTML = '';
+
+    solvePosition(game, (res) => {
+      eVal.textContent = `${res.value >= 0 ? '+' : ''}${res.value}`;
+      eVal.style.color = res.value > 0 ? 'var(--good)' : (res.value < 0 ? 'var(--bad)' : 'var(--gold)');
+      eStatus.textContent = res.status;
+      eNodes.textContent = res.nodes.toLocaleString();
+      eTT.textContent = res.ttHits.toLocaleString();
+      eTime.textContent = `${res.elapsedMs} ms`;
+
+      ePV.innerHTML = '';
+      if (!res.pv || !res.pv.length) {
+        ePV.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">No principal variation available.</span>';
+      } else {
+        res.pv.forEach((step) => {
+          const chip = document.createElement('span');
+          chip.className = 'pv-chip ' + (step.player === 'P' ? 'p' : 'c');
+          chip.textContent = `${step.player === 'P' ? 'You' : 'CPU'}: ${COLORS[step.card.color].name} (${CARD_RULES[step.card.rule].badge(step.card)}) → ${COORDS[step.cell]} (${step.gain >= 0 ? '+' : ''}${step.gain})`;
+          ePV.appendChild(chip);
+        });
+      }
+
+      tb.innerHTML = '';
+      res.candidates.forEach((c, i) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${i + 1}</td>
+          <td style="color:${COLORS[c.card.color].hex};font-weight:700;">${COLORS[c.card.color].name} · ${CARD_RULES[c.card.rule].badge(c.card)}</td>
+          <td>${COORDS[c.cell]}</td>
+          <td>${c.gain >= 0 ? '+' : ''}${c.gain}</td>
+          <td>${c.value >= 0 ? '+' : ''}${c.value}</td>
+        `;
+        tb.appendChild(tr);
+      });
+    }, 3200);
+  }
+
+  // =========================================================================
+  // 9. DEV: LEVEL BUILDER & CARD DESIGNER
+  // =========================================================================
+  let bLevel = null;
+  let bEditIdx = 0; // campaign slot being edited (-1 if creating brand new)
+  let bBrush = 0;
+  let designerCard = mkCard(0, 'adj8_color', 2, 0);
+  let editingTarget = null;
+  let bSolution = null;
+  let bSolutionStep = 0;
+
+  function openBuilderForIndex(idx) {
+    clearTimers();
+    bEditIdx = idx;
+    if (idx >= 0 && campaign[idx]) {
+      bLevel = clone(campaign[idx]);
+      document.getElementById('bModalTitle').textContent = `Level Builder — Editing Level #${idx + 1}`;
+      document.getElementById('bSaveSlot').textContent = `Save Level #${idx + 1} & Play`;
+    } else {
+      const nextNum = campaign.length + 1;
+      bLevel = {
+        id: `lvl_${String(nextNum).padStart(2, '0')}_${Math.random().toString(36).slice(2, 5)}`,
+        name: `New Puzzle ${nextNum}`,
+        starter: Array(CELLS).fill(-1),
+        turnSeq: ['P', 'C', 'P', 'C'],
+        pHand: [mkCard(0, 'adj8_color', 2, 0), mkCard(1, 'flat', 3, 0)],
+        cHand: [mkCard(1, 'board_color', 2, 0), mkCard(0, 'blank', 0, 0)]
+      };
+      document.getElementById('bModalTitle').textContent = `Level Builder — New Level`;
+      document.getElementById('bSaveSlot').textContent = `Add to Campaign & Play`;
+    }
+    editingTarget = null;
+    bSolution = null;
+    bSolutionStep = 0;
+    document.getElementById('bMsg').style.display = 'none';
+    document.getElementById('bSolPanel').style.display = 'none';
+    document.getElementById('builderModal').classList.add('open');
+    renderBuilder();
+  }
+
+  function renderBuilderSolution() {
+    const panel = document.getElementById('bSolPanel');
+    if (!bSolution) {
+      panel.style.display = 'none';
+      return;
+    }
+    panel.style.display = 'flex';
+
+    const { res, starter, steps, levelSig } = bSolution;
+    const total = steps.length;
+    bSolutionStep = Math.max(0, Math.min(total, bSolutionStep));
+
+    const finalP = total > 0 ? steps[total - 1].pScore : 0;
+    const finalC = total > 0 ? steps[total - 1].cScore : 0;
+    const diff = res.value;
+    const sumEl = document.getElementById('bSolSummary');
+    sumEl.className = 'val-pill ' + (diff > 0 ? 'ok' : (diff === 0 ? 'warn' : 'bad'));
+    sumEl.textContent = `[${res.status}] Final You ${finalP} : ${finalC} CPU (${diff >= 0 ? '+' : ''}${diff}) · ${res.elapsedMs} ms`;
+
+    const isStale = levelSig !== levelHash(bLevel);
+    document.getElementById('bSolStale').style.display = isStale ? 'inline-block' : 'none';
+
+    const cells = starter.map(col => (col >= 0 ? { color: col, owner: 'S', pts: null, stepNum: 0 } : null));
+    let latestCell = -1;
+    for (let k = 0; k < bSolutionStep; k++) {
+      const st = steps[k];
+      cells[st.cell] = { color: st.card.color, owner: st.player, pts: st.gain, stepNum: k + 1 };
+      if (k === bSolutionStep - 1) latestCell = st.cell;
+    }
+
+    const boardEl = document.getElementById('bSolBoard');
+    boardEl.innerHTML = '';
+    for (let i = 0; i < CELLS; i++) {
+      const d = document.createElement('div');
+      const c = cells[i];
+      if (c) {
+        d.className = `sol-cell c-${c.color}` + (i === latestCell ? ' latest' : '');
+        const ownerCls = c.owner === 'P' ? 'p' : (c.owner === 'C' ? 'c' : 's');
+        const ptsTxt = c.pts === null ? 'ST' : `${c.pts >= 0 ? '+' : ''}${c.pts}`;
+        d.innerHTML = `
+          <div class="sol-cell-top">
+            <span class="owner-dot ${ownerCls}"></span>
+            <span>${c.stepNum > 0 ? '#' + c.stepNum : ''}</span>
+          </div>
+          <div class="sol-cell-pts">${ptsTxt}</div>
+          <div class="sol-cell-coord">${COORDS[i]}</div>
+        `;
+      } else {
+        d.className = 'sol-cell';
+        d.innerHTML = `<div class="sol-cell-top"></div><div class="sol-cell-pts"></div><div class="sol-cell-coord">${COORDS[i]}</div>`;
+      }
+      boardEl.appendChild(d);
+    }
+
+    document.getElementById('bSolStepLabel').textContent = `Move ${bSolutionStep}/${total}`;
+    document.getElementById('bSolFirst').disabled = bSolutionStep === 0;
+    document.getElementById('bSolPrev').disabled = bSolutionStep === 0;
+    document.getElementById('bSolNext').disabled = bSolutionStep === total;
+    document.getElementById('bSolLast').disabled = bSolutionStep === total;
+
+    const listEl = document.getElementById('bSolSteps');
+    listEl.innerHTML = '';
+    if (!total) {
+      listEl.innerHTML = '<div style="font-size:11px;color:var(--text-muted);padding:8px;">No moves in optimal line.</div>';
+      return;
+    }
+
+    steps.forEach((st, idx) => {
+      const stepNum = idx + 1;
+      const btn = document.createElement('button');
+      let cls = 'sol-step';
+      if (stepNum === bSolutionStep) cls += ' active';
+      else if (stepNum > bSolutionStep) cls += ' future';
+      btn.className = cls;
+      const col = COLORS[st.card.color];
+      const r = CARD_RULES[st.card.rule];
+      btn.innerHTML = `
+        <span class="sol-step-num">#${stepNum}</span>
+        <span class="sol-who ${st.player === 'P' ? 'p' : 'c'}">${st.player === 'P' ? 'YOU' : 'CPU'}</span>
+        <span class="sol-card-desc">
+          <span class="sol-dot" style="background:${col.hex};"></span>
+          <strong style="font-size:11.5px;">${col.name}</strong>
+          <span style="color:var(--text-dim);font-size:11px;">${r.short(st.card)}</span>
+        </span>
+        <span class="sol-sq-badge">→ ${COORDS[st.cell]}</span>
+        <span class="sol-score-col">
+          <strong style="color:${st.gain > 0 ? 'var(--good)' : (st.gain < 0 ? 'var(--bad)' : 'var(--text-dim)')};">${st.gain >= 0 ? '+' : ''}${st.gain}</strong>
+          <span style="color:var(--text-muted);margin-left:5px;">(${st.pScore}:${st.cScore})</span>
+        </span>
+      `;
+      btn.onclick = () => {
+        bSolutionStep = stepNum;
+        renderBuilderSolution();
+      };
+      listEl.appendChild(btn);
+    });
+  }
+
+  function renderSpatialMiniHtml(diagramType) {
+    const starIdx = 14;
+    let html = '<div class="spatial-mini">';
+    for (let i = 0; i < CELLS; i++) {
+      let cls = 'sm-cell';
+      let txt = '';
+      const hitAdj8 = (ADJ8_LO[starIdx] & BIT_LO[i]) || (ADJ8_HI[starIdx] & BIT_HI[i]);
+      const hitAdj4 = (ADJ4_LO[starIdx] & BIT_LO[i]) || (ADJ4_HI[starIdx] & BIT_HI[i]);
+      const hitRC = (ROW_COL_LO[starIdx] & BIT_LO[i]) || (ROW_COL_HI[starIdx] & BIT_HI[i]);
+      if (i === starIdx) { cls += ' star'; txt = '★'; }
+      else if (diagramType === 'board') cls += ' hit';
+      else if (diagramType === 'anti') cls += ' anti-hit';
+      else if (diagramType === 'adj8' && hitAdj8) cls += ' hit';
+      else if (diagramType === 'empty8' && hitAdj8) cls += ' empty-hit';
+      else if (diagramType === 'adj4' && hitAdj4) cls += ' hit';
+      else if (diagramType === 'rowcol' && hitRC) cls += ' hit';
+      html += `<div class="${cls}">${txt}</div>`;
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function initDesignerStaticControls() {
+    const ruleSel = document.getElementById('dRuleSelect');
+    ruleSel.innerHTML = '';
+    const groups = ['Basic', 'Board-Wide', 'Spatial / Neighbors'];
+    groups.forEach(g => {
+      const og = document.createElement('optgroup');
+      og.label = g;
+      Object.entries(CARD_RULES).forEach(([key, r]) => {
+        if (r.group !== g) return;
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = r.label;
+        og.appendChild(opt);
+      });
+      ruleSel.appendChild(og);
+    });
+
+    const tgtSel = document.getElementById('dTgtSelect');
+    tgtSel.innerHTML = COLORS.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+
+    const guide = document.getElementById('bGuideGrid');
+    guide.innerHTML = '';
+    Object.entries(CARD_RULES).forEach(([key, r]) => {
+      const sample = mkCard(0, key, key === 'blank' ? 0 : 2, 0);
+      const card = document.createElement('div');
+      card.className = 'guide-card';
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:12px;">${r.label}</strong>
+          <button class="btn" style="padding:2px 7px;font-size:10px;">Load into Designer</button>
+        </div>
+        <div class="rule-explain-top">
+          ${renderSpatialMiniHtml(r.diagram)}
+          <div>
+            <div class="rule-desc-txt">${r.explain(sample)}</div>
+            <div class="rule-self-note">${r.selfNote}</div>
+          </div>
+        </div>
+      `;
+      card.querySelector('button').onclick = () => {
+        designerCard.rule = key;
+        if (r.needsVal && designerCard.value === 0) designerCard.value = 2;
+        document.getElementById('bGuideDrawer').style.display = 'none';
+        renderDesigner();
+      };
+      guide.appendChild(card);
+    });
+  }
+
+  function renderDesigner() {
+    const r = CARD_RULES[designerCard.rule];
+
+    const sw = document.getElementById('dSwatches');
+    sw.innerHTML = '';
+    COLORS.forEach(c => {
+      const b = document.createElement('button');
+      b.className = `swatch-btn c-${c.id}` + (designerCard.color === c.id ? ' active' : '');
+      b.title = c.name;
+      b.onclick = () => { designerCard.color = c.id; renderDesigner(); };
+      sw.appendChild(b);
+    });
+
+    document.getElementById('dRuleSelect').value = designerCard.rule;
+    document.getElementById('dValGroup').style.display = r.needsVal ? 'flex' : 'none';
+    document.getElementById('dTgtGroup').style.display = r.needsTarget ? 'flex' : 'none';
+    if (r.needsVal) {
+      document.getElementById('dValLabel').textContent = r.valLabel;
+      document.getElementById('dValInput').value = designerCard.value;
+    }
+    if (r.needsTarget) {
+      document.getElementById('dTgtSelect').value = designerCard.targetColor ?? 0;
+    }
+
+    const prev = document.getElementById('dPreviewCard');
+    prev.className = `play-card c-${designerCard.color}`;
+    prev.innerHTML = `
+      <div class="card-top">
+        <span class="card-color-lbl">${COLORS[designerCard.color].upper}</span>
+        <span class="card-badge">${r.badge(designerCard)}</span>
+      </div>
+      <div class="card-text">${r.text(designerCard)}</div>
+    `;
+
+    document.getElementById('dExplainBox').innerHTML = `
+      <div class="rule-explain-top">
+        ${renderSpatialMiniHtml(r.diagram)}
+        <div>
+          <div class="rule-desc-txt">${r.explain(designerCard)}</div>
+          <div class="rule-self-note">${r.selfNote}</div>
+        </div>
+      </div>
+      <div class="rule-example">${r.example(designerCard)}</div>
+    `;
+
+    const isEd = editingTarget !== null;
+    document.getElementById('dTitle').textContent = isEd
+      ? `Editing ${editingTarget.hand === 'P' ? 'Your' : 'CPU'} Card #${editingTarget.idx + 1}`
+      : 'Interactive Card Designer';
+    document.getElementById('dAddP').style.display = isEd ? 'none' : '';
+    document.getElementById('dAddC').style.display = isEd ? 'none' : '';
+    document.getElementById('dUpdate').style.display = isEd ? '' : 'none';
+    document.getElementById('dCancelEdit').style.display = isEd ? '' : 'none';
+  }
+
+  function renderBuilder() {
+    document.getElementById('bNameInput').value = bLevel.name || '';
+    document.getElementById('bIdInput').value = bLevel.id || '';
+    renderDesigner();
+
+    const br = document.getElementById('bBrushes');
+    br.innerHTML = '';
+    [{ id: -1, name: 'Empty', hex: '#6c7689' }, ...COLORS].forEach(c => {
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.style.padding = '3px 7px';
+      btn.style.fontSize = '10px';
+      btn.style.borderColor = bBrush === c.id ? '#e6e9ef' : 'var(--border)';
+      btn.innerHTML = `<span style="color:${c.hex};">■</span> ${c.name}`;
+      btn.onclick = () => { bBrush = c.id; renderBuilder(); };
+      br.appendChild(btn);
+    });
+
+    const mg = document.getElementById('bMiniGrid');
+    mg.innerHTML = '';
+    for (let i = 0; i < CELLS; i++) {
+      const d = document.createElement('div');
+      d.className = 'mini-cell' + (bLevel.starter[i] >= 0 ? ` c-${bLevel.starter[i]}` : '');
+      d.textContent = COORDS[i];
+      d.onclick = () => { bLevel.starter[i] = bBrush; renderBuilder(); };
+      mg.appendChild(d);
+    }
+
+    const sl = document.getElementById('bSeqList');
+    sl.innerHTML = '';
+    if (!bLevel.turnSeq.length) {
+      sl.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">No moves yet. Add moves above.</span>`;
+    }
+    bLevel.turnSeq.forEach((w, idx) => {
+      const sq = document.createElement('button');
+      sq.className = 'seq-sq ' + (w === 'P' ? 'p' : 'c');
+      sq.title = `Move ${idx + 1} (${w === 'P' ? 'You' : 'CPU'}) — click to remove`;
+      sq.onclick = () => { bLevel.turnSeq.splice(idx, 1); renderBuilder(); };
+      sl.appendChild(sq);
+    });
+
+    document.getElementById('bPCount').textContent = bLevel.pHand.length;
+    document.getElementById('bCCount').textContent = bLevel.cHand.length;
+
+    const renderVisualHand = (elId, handKey, handArr, otherArr) => {
+      const wrap = document.getElementById(elId);
+      wrap.innerHTML = '';
+      if (!handArr.length) {
+        wrap.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">Empty hand. Use the Designer above to add cards.</span>`;
+        return;
+      }
+      handArr.forEach((c, idx) => {
+        const r = CARD_RULES[c.rule];
+        const isEd = editingTarget && editingTarget.hand === handKey && editingTarget.idx === idx;
+        const div = document.createElement('div');
+        div.className = `b-mini-card c-${c.color}` + (isEd ? ' editing' : '');
+        div.innerHTML = `
+          <div class="card-top" style="margin-bottom:2px;">
+            <span class="card-color-lbl">${COLORS[c.color].upper}</span>
+            <span class="card-badge">${r.badge(c)}</span>
+          </div>
+          <div class="card-text" style="font-size:11px;">${r.text(c)}</div>
+          <div class="b-card-actions">
+            <button class="b-icon-btn" data-act="edit" title="Edit Card">✎</button>
+            <button class="b-icon-btn" data-act="dup" title="Duplicate Card">⧉</button>
+            <button class="b-icon-btn" data-act="swap" title="Move to Opponent">⇄</button>
+            <button class="b-icon-btn" data-act="del" title="Delete Card">×</button>
+          </div>
+        `;
+        div.querySelector('[data-act="edit"]').onclick = () => {
+          editingTarget = { hand: handKey, idx };
+          designerCard = clone(c);
+          renderBuilder();
+        };
+        div.querySelector('[data-act="dup"]').onclick = () => {
+          handArr.splice(idx + 1, 0, clone(c));
+          renderBuilder();
+        };
+        div.querySelector('[data-act="swap"]').onclick = () => {
+          const [moved] = handArr.splice(idx, 1);
+          otherArr.push(moved);
+          if (editingTarget && editingTarget.hand === handKey) editingTarget = null;
+          renderBuilder();
+        };
+        div.querySelector('[data-act="del"]').onclick = () => {
+          handArr.splice(idx, 1);
+          if (editingTarget && editingTarget.hand === handKey) editingTarget = null;
+          renderBuilder();
+        };
+        wrap.appendChild(div);
+      });
+    };
+    renderVisualHand('bPHand', 'P', bLevel.pHand, bLevel.cHand);
+    renderVisualHand('bCHand', 'C', bLevel.cHand, bLevel.pHand);
+
+    document.getElementById('bJsonTa').value = JSON.stringify(encodeLevel(bLevel), null, 2);
+    validateBuilder();
+    if (bSolution) renderBuilderSolution();
+  }
+
+  function validateBuilder() {
+    const needP = bLevel.turnSeq.filter(x => x === 'P').length;
+    const needC = bLevel.turnSeq.filter(x => x === 'C').length;
+    const empty = bLevel.starter.filter(x => x === -1).length;
+    const pOk = bLevel.pHand.length === needP;
+    const cOk = bLevel.cHand.length === needC;
+    const spOk = (needP + needC) <= empty && (needP + needC) > 0;
+    const pill = document.getElementById('bValPill');
+    pill.className = 'val-pill ' + (pOk && cOk && spOk ? 'ok' : 'warn');
+    pill.textContent = `You: ${needP} moves / ${bLevel.pHand.length} cards ${pOk ? '✓' : '⚠'} | CPU: ${needC} moves / ${bLevel.cHand.length} cards ${cOk ? '✓' : '⚠'}` + (!spOk ? ` | Board space ⚠` : '');
+    return pOk && cOk && spOk;
+  }
+
+  // =========================================================================
+  // 10. EVENTS & BOOT
+  // =========================================================================
+  document.getElementById('btnUndo').onclick = doUndo;
+  document.getElementById('btnRestart').onclick = () => loadLevel(activeLevel);
+
+  document.getElementById('btnModeToggle').onclick = () => {
+    setDevMode(!isDevMode);
+    toast(isDevMode ? 'Dev Mode enabled' : 'Player Mode enabled');
+  };
+
+  document.addEventListener('keydown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+    if (e.shiftKey && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      setDevMode(!isDevMode);
+      toast(isDevMode ? 'Dev Mode enabled' : 'Player Mode enabled');
+      return;
+    }
+    const anyModalOpen = document.querySelector('.modal-backdrop.open');
+    if (anyModalOpen) {
+      if (e.key === 'Escape') anyModalOpen.classList.remove('open');
+      return;
+    }
+    if (e.key.toLowerCase() === 'z') doUndo();
+    else if (e.key.toLowerCase() === 'r') loadLevel(activeLevel);
+  });
+
+  document.getElementById('btnHint').onclick = () => {
+    if (game.ply >= game.turnSeq.length || game.turnSeq[game.ply] !== 'P') return;
+    solvePosition(game, (res) => {
+      if (!res.candidates.length) return;
+      const best = res.candidates[0];
+      const idx = game.pHand.findIndex(c => !c.played && cardSig(c) === cardSig(best.card));
+      if (idx === -1) return;
+      hintState = { cardIdx: idx, cell: best.cell, margin: res.value };
+      selectedCardIdx = idx;
+      renderHands();
+      renderBoard();
+      toast(`Best: ${COLORS[best.card.color].name} → ${COORDS[best.cell]} (Optimal ${res.value >= 0 ? '+' : ''}${res.value})`);
+    });
+  };
+
+  document.getElementById('btnEngine').onclick = () => {
+    clearTimers();
+    document.getElementById('engineModal').classList.add('open');
+    runEngineInspector();
+  };
+  document.getElementById('btnReSolve').onclick = runEngineInspector;
+
+  document.getElementById('btnProgression').onclick = () => {
+    clearTimers();
+    document.getElementById('progModal').classList.add('open');
+    renderProgressionModal();
+  };
+
+  document.getElementById('pNewLevel').onclick = () => {
+    document.getElementById('progModal').classList.remove('open');
+    openBuilderForIndex(-1);
+  };
+  document.getElementById('pVerifyAll').onclick = runVerifyAll;
+  document.getElementById('pToggleJson').onclick = () => {
+    const sec = document.getElementById('pJsonSection');
+    sec.style.display = sec.style.display === 'none' ? 'flex' : 'none';
+    if (sec.style.display === 'flex') {
+      document.getElementById('pJsonTa').value = JSON.stringify(encodeCampaign(campaign), null, 2);
+    }
+  };
+  document.getElementById('pCopyJson').onclick = () => {
+    const ta = document.getElementById('pJsonTa');
+    ta.value = JSON.stringify(encodeCampaign(campaign), null, 2);
+    ta.select();
+    document.execCommand('copy');
+    toast('Compact Campaign JSON copied');
+  };
+  document.getElementById('pDownloadJson').onclick = () => {
+    const blob = new Blob([JSON.stringify(encodeCampaign(campaign), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'gridcard_campaign.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('Downloaded gridcard_campaign.json');
+  };
+  document.getElementById('pImportJson').onclick = () => {
+    try {
+      const parsed = JSON.parse(document.getElementById('pJsonTa').value);
+      const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.levels) ? parsed.levels : null);
+      if (!list || !list.length) throw new Error('Expected { version: 1, levels: [...] }');
+      campaign = list.map((lv, i) => decodeLevel(lv, i));
+      saveCampaign();
+      loadLevelByIndex(0);
+      renderProgressionModal();
+      toast(`Imported ${campaign.length} levels`);
+    } catch (err) {
+      toast('Invalid Campaign JSON: ' + err.message);
+    }
+  };
+  document.getElementById('pResetCampaign').onclick = () => {
+    campaign = DEFAULT_CAMPAIGN_DATA.levels.map((lv, i) => decodeLevel(lv, i));
+    progress = { completedIds: [], currentId: campaign[0].id };
+    saveCampaign();
+    saveProgress();
+    loadLevelByIndex(0);
+    renderProgressionModal();
+    toast('Reset to default 7-level campaign');
+  };
+
+  document.getElementById('btnBuilder').onclick = () => openBuilderForIndex(currentLevelIdx);
+
+  document.getElementById('bNameInput').oninput = (e) => { bLevel.name = e.target.value; };
+  document.getElementById('bIdInput').oninput = (e) => { bLevel.id = e.target.value.trim() || bLevel.id; };
+
+  initDesignerStaticControls();
+  document.getElementById('dRuleSelect').onchange = (e) => {
+    designerCard.rule = e.target.value;
+    if (CARD_RULES[designerCard.rule].needsVal && designerCard.value === 0) designerCard.value = 2;
+    renderDesigner();
+  };
+  document.getElementById('dValInput').oninput = (e) => {
+    designerCard.value = parseInt(e.target.value, 10) || 0;
+    renderDesigner();
+  };
+  document.getElementById('dTgtSelect').onchange = (e) => {
+    designerCard.targetColor = +e.target.value;
+    renderDesigner();
+  };
+  document.getElementById('dAddP').onclick = () => { bLevel.pHand.push(clone(designerCard)); renderBuilder(); };
+  document.getElementById('dAddC').onclick = () => { bLevel.cHand.push(clone(designerCard)); renderBuilder(); };
+  document.getElementById('dUpdate').onclick = () => {
+    if (!editingTarget) return;
+    const arr = editingTarget.hand === 'P' ? bLevel.pHand : bLevel.cHand;
+    arr[editingTarget.idx] = clone(designerCard);
+    editingTarget = null;
+    renderBuilder();
+  };
+  document.getElementById('dCancelEdit').onclick = () => { editingTarget = null; renderBuilder(); };
+
+  document.getElementById('bToggleGuide').onclick = () => {
+    const g = document.getElementById('bGuideDrawer');
+    g.style.display = g.style.display === 'none' ? 'flex' : 'none';
+  };
+  document.getElementById('bCloseGuide').onclick = () => {
+    document.getElementById('bGuideDrawer').style.display = 'none';
+  };
+  document.getElementById('bToggleJson').onclick = () => {
+    const w = document.getElementById('bJsonWrap');
+    const btn = document.getElementById('bToggleJson');
+    const open = w.style.display === 'none';
+    w.style.display = open ? 'flex' : 'none';
+    btn.textContent = open ? 'Hide JSON' : 'Show JSON';
+  };
+
+  document.querySelectorAll('[data-close]').forEach(btn => {
+    btn.onclick = () => document.getElementById(btn.dataset.close).classList.remove('open');
+  });
+  document.querySelectorAll('.modal-backdrop').forEach(bg => {
+    bg.onclick = (e) => { if (e.target === bg) bg.classList.remove('open'); };
+  });
+
+  document.getElementById('bClearBoard').onclick = () => { bLevel.starter = Array(CELLS).fill(-1); renderBuilder(); };
+  document.getElementById('bAddP').onclick = () => { bLevel.turnSeq.push('P'); renderBuilder(); };
+  document.getElementById('bAddC').onclick = () => { bLevel.turnSeq.push('C'); renderBuilder(); };
+  document.getElementById('bBackSeq').onclick = () => { bLevel.turnSeq.pop(); renderBuilder(); };
+  document.getElementById('bClearSeq').onclick = () => { bLevel.turnSeq = []; renderBuilder(); };
+  document.getElementById('bPatAlt').onclick = () => { bLevel.turnSeq = ['P', 'C', 'P', 'C', 'P', 'C']; renderBuilder(); };
+  document.getElementById('bPatSnake').onclick = () => { bLevel.turnSeq = ['P', 'C', 'C', 'P', 'P', 'C']; renderBuilder(); };
+
+  document.getElementById('bVerify').onclick = () => {
+    const msg = document.getElementById('bMsg');
+    msg.style.display = 'block';
+    if (!validateBuilder()) {
+      msg.className = 'val-pill warn';
+      msg.textContent = 'Fix the move/card count mismatch before verifying.';
+      bSolution = null;
+      renderBuilderSolution();
+      return;
+    }
+    msg.className = 'val-pill';
+    msg.textContent = 'Solving exact optimal play…';
+    const sigSnap = levelHash(bLevel);
+    const starterSnap = bLevel.starter.slice();
+    solveLevelInitial(bLevel, (res) => {
+      const verdict = res.value > 0
+        ? `Optimal Score Diff: +${res.value} — Winnable!`
+        : res.value === 0
+          ? 'Optimal Score Diff: 0 — Draw Only (NOT sufficient; win required)'
+          : `Optimal Score Diff: ${res.value} — Unwinnable`;
+      const first = res.candidates[0];
+      const openTxt = first
+        ? ` | Best Opening: ${res.rootOwner === 'P' ? 'You' : 'CPU'} play ${COLORS[first.card.color].name} (${CARD_RULES[first.card.rule].badge(first.card)}) on ${COORDS[first.cell]}`
+        : '';
+      msg.className = 'val-pill ' + (res.value > 0 ? 'ok' : (res.value === 0 ? 'warn' : 'bad'));
+      msg.textContent = `[${res.status}] ${verdict}${openTxt} (${res.nodes.toLocaleString()} nodes, ${res.elapsedMs} ms)`;
+
+      let pAcc = 0, cAcc = 0;
+      const steps = (res.pv || []).map(st => {
+        if (st.player === 'P') pAcc += st.gain;
+        else cAcc += st.gain;
+        return { ...st, pScore: pAcc, cScore: cAcc };
+      });
+      bSolution = { res, starter: starterSnap, levelSig: sigSnap, steps };
+      bSolutionStep = steps.length;
+      renderBuilderSolution();
+    }, 3200);
+  };
+
+  document.getElementById('bSolFirst').onclick = () => { bSolutionStep = 0; renderBuilderSolution(); };
+  document.getElementById('bSolPrev').onclick = () => { bSolutionStep = Math.max(0, bSolutionStep - 1); renderBuilderSolution(); };
+  document.getElementById('bSolNext').onclick = () => { if (bSolution) { bSolutionStep = Math.min(bSolution.steps.length, bSolutionStep + 1); renderBuilderSolution(); } };
+  document.getElementById('bSolLast').onclick = () => { if (bSolution) { bSolutionStep = bSolution.steps.length; renderBuilderSolution(); } };
+  document.getElementById('bSolHide').onclick = () => { document.getElementById('bSolPanel').style.display = 'none'; };
+  document.getElementById('bSolCopy').onclick = () => {
+    if (!bSolution) return;
+    const lines = [
+      `Optimal Line [${bSolution.res.status}] — Margin: ${bSolution.res.value >= 0 ? '+' : ''}${bSolution.res.value}`
+    ];
+    bSolution.steps.forEach((st, i) => {
+      lines.push(`${i + 1}. ${st.player === 'P' ? 'YOU' : 'CPU'}: ${COLORS[st.card.color].name} (${CARD_RULES[st.card.rule].short(st.card)}) -> ${COORDS[st.cell]} [${st.gain >= 0 ? '+' : ''}${st.gain}] (Score ${st.pScore}:${st.cScore})`);
+    });
+    const ta = document.createElement('textarea');
+    ta.value = lines.join('\n');
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    toast('Optimal line copied');
+  };
+
+  document.getElementById('bSaveSlot').onclick = () => {
+    if (!validateBuilder()) { toast('Fix move/card counts before saving'); return; }
+    const saved = clone(bLevel);
+    if (bEditIdx >= 0 && bEditIdx < campaign.length) {
+      campaign[bEditIdx] = saved;
+      currentLevelIdx = bEditIdx;
+    } else {
+      campaign.push(saved);
+      currentLevelIdx = campaign.length - 1;
+    }
+    saveCampaign();
+    document.getElementById('builderModal').classList.remove('open');
+    loadLevelByIndex(currentLevelIdx);
+    toast(`Saved Level #${currentLevelIdx + 1}`);
+  };
+
+  document.getElementById('bSaveNew').onclick = () => {
+    if (!validateBuilder()) { toast('Fix move/card counts before saving'); return; }
+    const copy = clone(bLevel);
+    copy.id = `lvl_${String(campaign.length + 1).padStart(2, '0')}_${Math.random().toString(36).slice(2, 5)}`;
+    campaign.push(copy);
+    currentLevelIdx = campaign.length - 1;
+    saveCampaign();
+    document.getElementById('builderModal').classList.remove('open');
+    loadLevelByIndex(currentLevelIdx);
+    toast(`Added as Level #${currentLevelIdx + 1}`);
+  };
+
+  document.getElementById('bExportJson').onclick = () => {
+    const ta = document.getElementById('bJsonTa');
+    ta.value = JSON.stringify(encodeLevel(bLevel), null, 2);
+    ta.select();
+    document.execCommand('copy');
+    toast('Compact Level JSON copied');
+  };
+
+  document.getElementById('bImportJson').onclick = () => {
+    try {
+      const parsed = JSON.parse(document.getElementById('bJsonTa').value);
+      const decoded = decodeLevel(parsed, bEditIdx >= 0 ? bEditIdx : campaign.length);
+      if (!decoded.turnSeq.length && !decoded.pHand.length && !decoded.cHand.length) {
+        throw new Error('Missing level sequence/cards');
+      }
+      bLevel = decoded;
+      bSolution = null;
+      renderBuilder();
+      toast('Imported level JSON into builder');
+    } catch (err) {
+      toast('Invalid JSON: ' + err.message);
+    }
+  };
+
+  // Boot
+  loadStorage();
+  setDevMode(isDevMode);
+
+  // Start on first uncompleted level (or Level 1 if all cleared)
+  let startIdx = campaign.findIndex(lv => !progress.completedIds.includes(lv.id));
+  if (startIdx === -1) startIdx = 0;
+  loadLevelByIndex(startIdx);
+})();
+</script>
+</body>
+</html>
