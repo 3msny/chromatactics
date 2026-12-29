@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "entries": {
+    "lv_1": {
+      "levelHash": "PPCP|D3R,C4R|R:blank;R:blank;R:adj4:1R|R:adj4:1R",
+      "file": "strategies/lv_1.json",
+      "visitedStates": 1786,
+      "cpuDecisions": 1683,
+      "solverCalls": 1122,
+      "solveCacheHits": 561,
+      "solverNodes": 17657,
+      "finishedLeaves": 1683,
+      "elapsedMs": 522
+    }
+  }
+}
