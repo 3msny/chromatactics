@@ -1942,6 +1942,7 @@
   const KEY_CAMPAIGN = 'gridcard_campaign_v1';
   const KEY_PROGRESS = 'gridcard_progress_v1';
   const KEY_SOLVE_CACHE = 'gridcard_solve_cache_v1';
+  const KEY_BUILDER_DRAFT = 'gridcard_builder_draft_v1';
 
   let campaign = [];
   let remoteCampaign = null;
@@ -1966,6 +1967,9 @@
   let autoRetryTimer = null;
 
   function setDevMode(flag) {
+    if (!flag && document.getElementById('builderModal').classList.contains('open')) {
+      if (!closeBuilderModal()) return;
+    }
     isDevMode = !!flag;
     document.body.classList.toggle('dev-mode', isDevMode);
     if (!isDevMode) {
@@ -3434,6 +3438,63 @@
   let dCard = mkCard(0, 'adj8_color', 2, 0);
   let dEditRef = null; // { side: 'P'|'C', idx: number } or null
   let bSolution = null; // { levelHash, res, steps: [...], stepIdx: number }
+  let bOriginalHash = null;
+  let bDirty = false;
+
+  function saveBuilderDraft() {
+    if (!bLevel) return;
+    try {
+      localStorage.setItem(KEY_BUILDER_DRAFT, JSON.stringify({
+        editingIdx: bEditingIdx,
+        level: bLevel
+      }));
+    } catch (_) {}
+  }
+
+  function clearBuilderDraft() {
+    bDirty = false;
+    try {
+      localStorage.removeItem(KEY_BUILDER_DRAFT);
+    } catch (_) {}
+  }
+
+  function restoreBuilderDraft(idx) {
+    try {
+      const raw = localStorage.getItem(KEY_BUILDER_DRAFT);
+      if (!raw) return false;
+      const draft = JSON.parse(raw);
+      if (!draft || !draft.level) return false;
+      if (draft.editingIdx !== idx) return false;
+      bLevel = decodeLevel(draft.level, idx >= 0 ? idx : campaign.length);
+      toast('Unsaved builder draft restored');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markBuilderDirty() {
+    bDirty = true;
+    saveBuilderDraft();
+    if (bSolution && bSolution.hash !== levelHash(bLevel)) {
+      document.getElementById('bSolStale').style.display = 'inline-block';
+    }
+    syncBuilderJsonBox();
+    renderBuilderValidation();
+  }
+
+  function closeBuilderModal() {
+    const modal = document.getElementById('builderModal');
+    if (bDirty) {
+      saveBuilderDraft();
+      const leave = window.confirm(
+        'You have unsaved custom-level changes. Leave the builder and keep this draft?'
+      );
+      if (!leave) return false;
+    }
+    modal.classList.remove('open');
+    return true;
+  }
 
   function openBuilderForIndex(idx) {
     clearTimers();
@@ -3441,6 +3502,9 @@
     bLevel = clone(campaign[idx] || activeLevel);
     dEditRef = null;
     bSolution = null;
+    bDirty = false;
+    if (restoreBuilderDraft(idx)) bDirty = true;
+    bOriginalHash = levelHash(bLevel);
     document.getElementById('bModalTitle').textContent = `Custom Level Builder — Slot #${idx + 1}`;
     document.getElementById('bMsg').style.display = 'none';
     document.getElementById('bSolPanel').style.display = 'none';
@@ -3464,6 +3528,9 @@
     bLevel.starter[3 * GRID_N + 3] = 0;
     dEditRef = null;
     bSolution = null;
+    bDirty = false;
+    if (restoreBuilderDraft(-1)) bDirty = true;
+    bOriginalHash = levelHash(bLevel);
     document.getElementById('bModalTitle').textContent = 'Custom Level Builder — New Level';
     document.getElementById('bMsg').style.display = 'none';
     document.getElementById('bSolPanel').style.display = 'none';
@@ -3482,14 +3549,6 @@
     if (lv.turnSeq.length > emptyCells) return `Moves (${lv.turnSeq.length}) exceed empty squares (${emptyCells})`;
     if (lv.pHand.length > 8 || lv.cHand.length > 8) return 'Max 8 cards per hand';
     return null;
-  }
-
-  function markBuilderDirty() {
-    if (bSolution && bSolution.hash !== levelHash(bLevel)) {
-      document.getElementById('bSolStale').style.display = 'inline-block';
-    }
-    syncBuilderJsonBox();
-    renderBuilderValidation();
   }
 
   function buildSpatialDiagramHTML(diagramType) {
@@ -3968,11 +4027,24 @@
 
   // Close modal buttons & backdrop clicks
   document.querySelectorAll('[data-close]').forEach(btn => {
-    btn.onclick = () => document.getElementById(btn.dataset.close).classList.remove('open');
+    btn.onclick = () => {
+      const modal = document.getElementById(btn.dataset.close);
+      if (modal.id === 'builderModal') {
+        closeBuilderModal();
+      } else {
+        modal.classList.remove('open');
+      }
+    };
   });
   document.querySelectorAll('.modal-backdrop').forEach(bd => {
     bd.addEventListener('click', (e) => {
-      if (e.target === bd) bd.classList.remove('open');
+      if (e.target === bd) {
+        if (bd.id === 'builderModal') {
+          closeBuilderModal();
+        } else {
+          bd.classList.remove('open');
+        }
+      }
     });
   });
 
@@ -3987,7 +4059,13 @@
     }
     const anyModalOpen = document.querySelector('.modal-backdrop.open');
     if (anyModalOpen) {
-      if (e.key === 'Escape') anyModalOpen.classList.remove('open');
+      if (e.key === 'Escape') {
+        if (anyModalOpen.id === 'builderModal') {
+          closeBuilderModal();
+        } else {
+          anyModalOpen.classList.remove('open');
+        }
+      }
       return;
     }
     if (!game) return;
@@ -4059,8 +4137,8 @@
   };
 
   // Builder Modal events
-  document.getElementById('bNameInput').oninput = (e) => { bLevel.name = e.target.value; syncBuilderJsonBox(); };
-  document.getElementById('bIdInput').oninput = (e) => { bLevel.id = e.target.value.trim() || bLevel.id; syncBuilderJsonBox(); };
+  document.getElementById('bNameInput').oninput = (e) => { bLevel.name = e.target.value; markBuilderDirty(); };
+  document.getElementById('bIdInput').oninput = (e) => { bLevel.id = e.target.value.trim() || bLevel.id; markBuilderDirty(); };
 
   document.getElementById('bToggleGuide').onclick = () => {
     const g = document.getElementById('bGuideDrawer');
@@ -4197,6 +4275,8 @@
       targetIdx = bEditingIdx;
     }
     saveCampaign();
+    clearBuilderDraft();
+    bOriginalHash = levelHash(saved);
     document.getElementById('builderModal').classList.remove('open');
     loadLevelByIndex(targetIdx);
     toast(asNew ? `Added "${saved.name}" as Level ${targetIdx + 1}` : `Saved "${saved.name}"`);
@@ -4204,6 +4284,13 @@
 
   document.getElementById('bSaveSlot').onclick = () => saveBuilderLevel(false);
   document.getElementById('bSaveNew').onclick = () => saveBuilderLevel(true);
+
+  window.addEventListener('beforeunload', (e) => {
+    if (!bDirty) return;
+    saveBuilderDraft();
+    e.preventDefault();
+    e.returnValue = '';
+  });
 
   // Boot
   setDevMode(isDevMode);
