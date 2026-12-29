@@ -661,6 +661,7 @@
   .prog-badge.ok { color: var(--good); border-color: rgba(122,184,154,0.45); background: rgba(122,184,154,0.09); }
   .prog-badge.bad { color: var(--bad); border-color: rgba(207,130,130,0.45); background: rgba(207,130,130,0.09); }
   .prog-badge.draw { color: var(--gold); border-color: rgba(217,192,121,0.45); background: rgba(217,192,121,0.09); }
+  .prog-badge.warn { color: var(--gold); border-color: rgba(217,192,121,0.45); background: rgba(217,192,121,0.09); }
   .prog-acts {
     display: flex;
     align-items: center;
@@ -1154,6 +1155,7 @@
   <div class="top-left">
     <span class="level-pill" id="levelPill">1 / 7</span>
     <span class="level-name-lbl dev-only" id="levelNameLbl"></span>
+    <span class="val-pill warn dev-only" id="solverApproxBadge" style="display:none;padding:4px 7px;font-size:10px;"></span>
   </div>
 
   <div class="top-center">
@@ -2012,6 +2014,7 @@
   let hoverCell = null;
   let hintMove = null;
   let cpuThinking = false;
+  let lastSolverStatus = null;
   let cpuPickingIdx = null;
   let lastPlacedCell = null;
   let lastPlacedPts = null;
@@ -2388,6 +2391,19 @@
       const mvCellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(288));
       const mvPtsBufs = Array.from({ length: MAX_PLY }, () => new Int16Array(288));
       const mvOrdBufs = Array.from({ length: MAX_PLY }, () => new Int32Array(288));
+      const frontierScratch = Array.from({ length: MAX_PLY }, () => ({
+        cards: new Array(16),
+        sides: new Uint8Array(16),
+        values: new Int32Array(16),
+        best: new Int32Array(16),
+        second: new Int32Array(16),
+        bestCell: new Int8Array(16),
+        claims: new Uint8Array(C),
+        colorCounts: new Uint8Array(5),
+        turnCounts: new Uint8Array(2),
+        turnSums: new Uint8Array(2),
+        timingRisk: new Float32Array(2)
+      }));
 
       const INF = 20000;
 
@@ -2419,6 +2435,135 @@
         return best === -INF ? 0 : best;
       }
 
+      function evalFrontier(ply, pMask, cMask) {
+        const scratch = frontierScratch[ply];
+        const { cards, sides, values, best, second, bestCell: bestCells, claims } = scratch;
+        const { colorCounts, turnCounts, turnSums, timingRisk } = scratch;
+        colorCounts.fill(0);
+        turnCounts.fill(0);
+        turnSums.fill(0);
+        timingRisk.fill(0);
+        claims.fill(0);
+        let count = 0;
+        let remainingColorMask = 0;
+        for (let ci = 0; ci < pHand.length; ci++) {
+          if (pMask & (1 << ci)) {
+            const card = pHand[ci];
+            cards[count] = card;
+            sides[count++] = 0;
+            colorCounts[card.color]++;
+            remainingColorMask |= 1 << card.color;
+          }
+        }
+        for (let ci = 0; ci < cHand.length; ci++) {
+          if (cMask & (1 << ci)) {
+            const card = cHand[ci];
+            cards[count] = card;
+            sides[count++] = 1;
+            colorCounts[card.color]++;
+            remainingColorMask |= 1 << card.color;
+          }
+        }
+
+        let currentColorMask = 0;
+        let currentUniqueColors = 0;
+        for (let color = 0; color < 5; color++) {
+          if (cmLo[color] || cmHi[color]) {
+            currentColorMask |= 1 << color;
+            currentUniqueColors++;
+          }
+        }
+
+        let firstEmpty = -1;
+        for (let cell = 0; cell < C; cell++) {
+          if (!(cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18))))) {
+            firstEmpty = cell;
+            break;
+          }
+        }
+
+        for (let futurePly = ply; futurePly < totalPlies; futurePly++) {
+          const side = turnSeq[futurePly] === 'P' ? 0 : 1;
+          turnCounts[side]++;
+          turnSums[side] += futurePly - ply;
+        }
+        for (let side = 0; side < 2; side++) {
+          if (!turnCounts[side] || !turnCounts[1 - side]) continue;
+          const averagePosition = turnSums[side] / turnCounts[side];
+          let opponentBefore = 0, opponentTotal = 0;
+          for (let futurePly = ply; futurePly < totalPlies; futurePly++) {
+            if (turnSeq[futurePly] === (side === 0 ? 'C' : 'P')) {
+              opponentTotal++;
+              if (futurePly - ply < averagePosition) opponentBefore++;
+            }
+          }
+          timingRisk[side] = 0.2 * opponentBefore / opponentTotal;
+        }
+
+        for (let i = 0; i < count; i++) {
+          const card = cards[i];
+          bestCells[i] = -1;
+          values[i] = 0;
+          if (!IS_SPATIAL[card.rid]) {
+            let estimate;
+            if (card.rid === 2 || card.rid === 9) {
+              const targetCount = pop36(cmLo[card.target], cmHi[card.target]);
+              const selfMatch = card.color === card.target ? 1 : 0;
+              const futureMatches = colorCounts[card.target] - selfMatch;
+              const expectedCount = targetCount + selfMatch + futureMatches * 0.5;
+              estimate = Math.round((card.rid === 9 ? -card.value : card.value) * expectedCount);
+            } else if (card.rid === 6) {
+              let expectedUnique = currentUniqueColors;
+              if (!(currentColorMask & (1 << card.color))) expectedUnique++;
+              for (let color = 0; color < 5; color++) {
+                if (!(currentColorMask & (1 << color)) && color !== card.color && (remainingColorMask & (1 << color))) {
+                  expectedUnique += 0.5;
+                }
+              }
+              estimate = Math.round(card.value * expectedUnique);
+            } else {
+              estimate = firstEmpty >= 0
+                ? evalRule(card.rid, card.color, card.value, card.target, firstEmpty, cmLo, cmHi, occLo, occHi)
+                : 0;
+            }
+            values[i] = estimate;
+            continue;
+          }
+
+          let best = -INF, second = -INF, bestCell = -1;
+          for (let cell = 0; cell < C; cell++) {
+            if (cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18)))) continue;
+            const score = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+            if (score > best) {
+              second = best;
+              best = score;
+              bestCell = cell;
+            } else if (score > second) {
+              second = score;
+            }
+          }
+          if (bestCell >= 0) claims[bestCell]++;
+          bestCells[i] = bestCell;
+          best[i] = bestCell < 0 ? 0 : best;
+          second[i] = bestCell < 0 ? 0 : (second === -INF ? best : second);
+        }
+
+        let pPotential = 0, cPotential = 0;
+        for (let i = 0; i < count; i++) {
+          let value = values[i];
+          if (bestCells[i] >= 0) {
+            const competingClaims = claims[bestCells[i]] - 1;
+            const contention = Math.min(0.3, competingClaims * 0.1);
+            const blend = Math.min(0.5, 0.1 + timingRisk[sides[i]] + contention);
+            value = Math.round(best[i] * (1 - blend) + second[i] * blend);
+          }
+          if (sides[i] === 0) pPotential += value;
+          else cPotential += value;
+        }
+
+        return turnSeq[ply] === 'P' ? pPotential - cPotential : cPotential - pPotential;
+      }
+
       function negamax(ply, pMask, cMask, alpha, beta, depthRem) {
         nodes++;
         if ((nodes & 4095) === 0 && performance.now() - t0 > timeLimit) {
@@ -2429,11 +2574,6 @@
 
         // Fast exact leaf
         if (ply === totalPlies - 1) {
-          return evalLeaf(ply, pMask, cMask, null);
-        }
-
-        // Depth cap heuristic (only if iterative deepening isn't at full depth yet)
-        if (depthRem <= 0) {
           return evalLeaf(ply, pMask, cMask, null);
         }
 
@@ -2454,6 +2594,18 @@
           if (alpha >= beta) return tv;
         } else if (ttFlag[slot] !== 0 && ttKeyA[slot] === hA && ttKeyB[slot] === hB) {
           ttBestMv = ttMove[slot];
+        }
+
+        // Cache frontier values so transpositions do not rescan every remaining card.
+        if (depthRem <= 0) {
+          const value = evalFrontier(ply, pMask, cMask);
+          ttKeyA[slot] = hA;
+          ttKeyB[slot] = hB;
+          ttVal[slot] = value;
+          ttFlag[slot] = 1;
+          ttMove[slot] = -1;
+          ttDepth[slot] = 0;
+          return value;
         }
 
         const isP = turnSeq[ply] === 'P';
@@ -2942,6 +3094,7 @@
     clearTimers();
     activeLevel = clone(lv);
     cpuThinking = false;
+    lastSolverStatus = null;
     cpuPickingIdx = null;
     selectedCardIdx = null;
     hoverCell = null;
@@ -3107,6 +3260,8 @@
         cpuThinking = false;
         return;
       }
+      lastSolverStatus = res.status;
+      renderTopbar();
       const mv = res.bestMove;
       if (!mv) {
         cpuThinking = false;
@@ -3152,6 +3307,10 @@
     if (!game) return;
     document.getElementById('levelPill').textContent = `${currentLevelIdx + 1} / ${campaign.length}`;
     document.getElementById('levelNameLbl').textContent = activeLevel ? activeLevel.name : '';
+    const approxBadge = document.getElementById('solverApproxBadge');
+    const approximate = lastSolverStatus && lastSolverStatus !== 'EXACT';
+    approxBadge.style.display = approximate ? 'inline-block' : 'none';
+    approxBadge.textContent = approximate ? `APPROX · ${lastSolverStatus}` : '';
     document.getElementById('pScoreEl').textContent = game.pScore;
     document.getElementById('cScoreEl').textContent = game.cScore;
     document.getElementById('btnUndo').disabled = game.history.length === 0 || cpuThinking;
@@ -3379,13 +3538,16 @@
     if (!game || game.ply >= game.turnSeq.length || game.turnSeq[game.ply] !== 'P' || cpuThinking) return;
     toast('Solving optimal move…');
     const res = await solvePositionAsync(buildSolvePayloadFromGame(game, { wantPV: false, timeLimitMs: 3000 }));
+    lastSolverStatus = res.status;
+    renderTopbar();
     if (res.bestMove) {
       hintMove = { who: 'P', cardIdx: res.bestMove.cardIdx, cell: res.bestMove.cell };
       selectedCardIdx = res.bestMove.cardIdx;
       renderHands();
       renderBoard();
       const card = game.pHand[res.bestMove.cardIdx];
-      toast(`Optimal: ${COLORS[card.color].name} (${CARD_RULES[card.rule].short(card)}) → ${COORDS[res.bestMove.cell]} (Final ${fmtSigned(res.valueForP)})`);
+      const quality = res.status === 'EXACT' ? 'Optimal' : `APPROX ${res.status}`;
+      toast(`${quality}: ${COLORS[card.color].name} (${CARD_RULES[card.rule].short(card)}) → ${COORDS[res.bestMove.cell]} (Final ${fmtSigned(res.valueForP)})`);
     }
   }
 
@@ -3405,7 +3567,11 @@
     const valEl = document.getElementById('eVal');
     valEl.textContent = fmtSigned(res.valueForP);
     valEl.style.color = res.valueForP > 0 ? 'var(--good)' : (res.valueForP === 0 ? 'var(--gold)' : 'var(--bad)');
-    document.getElementById('eStatus').textContent = res.status;
+    lastSolverStatus = res.status;
+    renderTopbar();
+    const statusEl = document.getElementById('eStatus');
+    statusEl.textContent = res.status === 'EXACT' ? res.status : `APPROX · ${res.status}`;
+    statusEl.style.color = res.status === 'EXACT' ? 'var(--good)' : 'var(--gold)';
     document.getElementById('eNodes').textContent = res.nodes.toLocaleString();
     document.getElementById('eTT').textContent = res.ttHits.toLocaleString();
     document.getElementById('eTime').textContent = `${res.elapsedMs} ms`;
@@ -3450,6 +3616,7 @@
     const list = document.getElementById('progList');
     list.innerHTML = '';
     let verifiedWin = 0, verifiedFail = 0;
+    let approximateCount = 0;
 
     campaign.forEach((lv, idx) => {
       const hash = levelHash(lv);
@@ -3457,7 +3624,11 @@
       let badgeCls = '';
       let badgeTxt = 'Unverified';
       if (cached && typeof cached.val === 'number') {
-        if (cached.val > 0) {
+        if (cached.status !== 'EXACT') {
+          badgeCls = 'warn';
+          badgeTxt = `APPROX ${cached.val > 0 ? '+' : ''}${cached.val} · ${cached.status || 'UNKNOWN'}`;
+          approximateCount++;
+        } else if (cached.val > 0) {
           badgeCls = 'ok';
           badgeTxt = `WIN +${cached.val}`;
           verifiedWin++;
@@ -3535,8 +3706,8 @@
     });
 
     const pill = document.getElementById('pSummaryPill');
-    pill.className = 'val-pill ' + (verifiedFail > 0 ? 'warn' : (verifiedWin === campaign.length ? 'ok' : ''));
-    pill.textContent = `${campaignSource} · ${campaign.length} levels · ${verifiedWin} winnable · ${verifiedFail} draw/loss`;
+    pill.className = 'val-pill ' + (verifiedFail > 0 || approximateCount > 0 ? 'warn' : (verifiedWin === campaign.length ? 'ok' : ''));
+    pill.textContent = `${campaignSource} · ${campaign.length} levels · ${verifiedWin} exact wins · ${verifiedFail} exact draw/loss · ${approximateCount} approximate`;
 
     document.getElementById('pJsonTa').value = JSON.stringify(encodeCampaign(campaign), null, 2);
   }
@@ -3557,7 +3728,7 @@
     }
     btn.disabled = false;
     btn.textContent = 'Verify All';
-    toast('All levels verified');
+    toast('Campaign checks complete; review exact/approx statuses');
   }
 
   // =========================================================================
@@ -4015,15 +4186,16 @@
 
     const { res, steps, stepIdx, levelSnap } = bSolution;
     const sumEl = document.getElementById('bSolSummary');
+    const approximate = res.status !== 'EXACT';
     if (res.valueForP > 0) {
-      sumEl.className = 'val-pill ok';
-      sumEl.textContent = `WINNABLE (+${res.valueForP}) · ${res.status} · ${res.elapsedMs}ms`;
+      sumEl.className = approximate ? 'val-pill warn' : 'val-pill ok';
+      sumEl.textContent = `${approximate ? 'APPROX WIN' : 'WINNABLE'} (+${res.valueForP}) · ${res.status} · ${res.elapsedMs}ms`;
     } else if (res.valueForP === 0) {
       sumEl.className = 'val-pill warn';
-      sumEl.textContent = `DRAW AT BEST (0 — not sufficient) · ${res.status}`;
+      sumEl.textContent = `${approximate ? 'APPROX DRAW' : 'DRAW AT BEST'} (0 — not sufficient) · ${res.status}`;
     } else {
-      sumEl.className = 'val-pill bad';
-      sumEl.textContent = `UNWINNABLE (${res.valueForP}) · ${res.status}`;
+      sumEl.className = approximate ? 'val-pill warn' : 'val-pill bad';
+      sumEl.textContent = `${approximate ? 'APPROX LOSS' : 'UNWINNABLE'} (${res.valueForP}) · ${res.status}`;
     }
 
     document.getElementById('bSolStepLabel').textContent = `Move ${stepIdx}/${steps.length}`;
