@@ -1289,8 +1289,10 @@
     <div class="modal-head">
       <span class="modal-title" id="bModalTitle">Custom Level Builder</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn" id="bToggleGuide">10 Rules Guide</button>
+        <button class="btn" id="bToggleGuide">12 Rules Guide</button>
         <button class="btn btn-hint" id="bVerify">Verify Solvability</button>
+        <button class="btn" id="bExactVerify" title="Search until exact or canceled; may take a long time.">Exact Verify (No Timeout)</button>
+        <button class="btn" id="bCancelExactVerify" style="display:none;">Cancel</button>
         <button class="btn btn-primary" id="bSaveSlot">Save &amp; Play</button>
         <button class="btn" id="bSaveNew">Save as New Level</button>
         <button class="btn" data-close="builderModal">Close</button>
@@ -2247,7 +2249,7 @@
 
     function solve(req) {
       const t0 = performance.now();
-      const timeLimit = req.timeLimitMs || 3500;
+      const timeLimit = req.noTimeout ? Infinity : (req.timeLimitMs || 3500);
       const turnSeq = req.turnSeq;
       const totalPlies = turnSeq.length;
       const startPly = req.ply | 0;
@@ -2787,7 +2789,7 @@
   let workerReqId = 0;
   const workerPending = new Map();
 
-  try {
+  function createSolverWorkerInstance() {
     const workerSrc = `
       const core = (${createSolverCore.toString()})();
       self.onmessage = (e) => {
@@ -2801,7 +2803,17 @@
       };
     `;
     const blob = new Blob([workerSrc], { type: 'application/javascript' });
-    solverWorker = new Worker(URL.createObjectURL(blob));
+    const url = URL.createObjectURL(blob);
+    try {
+      return { worker: new Worker(url), url };
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
+  }
+
+  try {
+    solverWorker = createSolverWorkerInstance().worker;
     solverWorker.onmessage = (e) => {
       const { id, ok, res, err } = e.data;
       const p = workerPending.get(id);
@@ -2829,6 +2841,53 @@
     return new Promise((resolve) => {
       setTimeout(() => resolve(syncSolver.solve(payload)), 0);
     });
+  }
+
+  function startUnboundedSolve(payload) {
+    const { worker, url } = createSolverWorkerInstance();
+    let settled = false;
+    let rejectRun;
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    };
+    const promise = new Promise((resolve, reject) => {
+      rejectRun = reject;
+      worker.onmessage = (e) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const { ok, res, err } = e.data;
+        if (ok) resolve(res);
+        else reject(new Error(err || 'Exact solver failed'));
+      };
+      worker.onerror = (e) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(e.message || 'Exact solver worker failed'));
+      };
+      try {
+        worker.postMessage({ id: 1, payload: { ...payload, noTimeout: true } });
+      } catch (err) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    });
+    return {
+      promise,
+      cancel: () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const err = new Error('Exact verification canceled');
+        err.name = 'AbortError';
+        rejectRun(err);
+      }
+    };
   }
 
   function buildSolvePayloadFromGame(g, opts = {}) {
@@ -3041,7 +3100,7 @@
     cpuThinking = true;
     const expectedPly = game.ply;
     const expectedLevelId = activeLevel.id;
-    const payload = buildSolvePayloadFromGame(game, { wantPV: false, wantCandidates: false, timeLimitMs: 2500 });
+    const payload = buildSolvePayloadFromGame(game, { wantPV: false, wantCandidates: false, timeLimitMs: 10000 });
 
     solvePositionAsync(payload).then(res => {
       if (!game || activeLevel.id !== expectedLevelId || game.ply !== expectedPly) {
@@ -3512,6 +3571,7 @@
   let bSolution = null; // { levelHash, res, steps: [...], stepIdx: number }
   let bOriginalHash = null;
   let bDirty = false;
+  let exactVerifyRun = null;
 
   function saveBuilderDraft() {
     if (!bLevel) return;
@@ -3564,6 +3624,7 @@
       );
       if (!leave) return false;
     }
+    cancelExactVerification();
     modal.classList.remove('open');
     return true;
   }
@@ -4029,21 +4090,7 @@
     });
   }
 
-  async function verifyBuilderLevel() {
-    const err = validateBuilderLevel(bLevel);
-    const msgEl = document.getElementById('bMsg');
-    if (err) {
-      msgEl.style.display = 'block';
-      msgEl.className = 'val-pill bad';
-      msgEl.textContent = err;
-      return;
-    }
-    msgEl.style.display = 'block';
-    msgEl.className = 'val-pill';
-    msgEl.textContent = 'Running exact 6×6 solver…';
-
-    const snap = clone(bLevel);
-    const res = await solvePositionAsync(buildSolvePayloadFromLevel(snap, { wantPV: true, timeLimitMs: 4500 }));
+  function saveBuilderSolution(snap, res) {
     const hash = levelHash(snap);
     solveCache[hash] = { val: res.valueForP, status: res.status };
     saveSolveCache();
@@ -4065,9 +4112,88 @@
     });
 
     bSolution = { hash, res, steps, stepIdx: steps.length, levelSnap: snap };
-    document.getElementById('bSolStale').style.display = 'none';
-    msgEl.style.display = 'none';
+    document.getElementById('bSolStale').style.display = levelHash(bLevel) === hash ? 'none' : 'inline-block';
     renderBuilderSolution();
+  }
+
+  function cancelExactVerification() {
+    if (!exactVerifyRun) return;
+    const run = exactVerifyRun;
+    exactVerifyRun = null;
+    run.cancel();
+    document.getElementById('bExactVerify').disabled = false;
+    document.getElementById('bExactVerify').textContent = 'Exact Verify (No Timeout)';
+    document.getElementById('bVerify').disabled = false;
+    document.getElementById('bCancelExactVerify').style.display = 'none';
+  }
+
+  async function verifyBuilderLevel() {
+    if (exactVerifyRun) return;
+    const err = validateBuilderLevel(bLevel);
+    const msgEl = document.getElementById('bMsg');
+    if (err) {
+      msgEl.style.display = 'block';
+      msgEl.className = 'val-pill bad';
+      msgEl.textContent = err;
+      return;
+    }
+    msgEl.style.display = 'block';
+    msgEl.className = 'val-pill';
+    msgEl.textContent = 'Running exact 6×6 solver…';
+
+    const snap = clone(bLevel);
+    const res = await solvePositionAsync(buildSolvePayloadFromLevel(snap, { wantPV: true, timeLimitMs: 4500 }));
+    saveBuilderSolution(snap, res);
+    msgEl.style.display = 'none';
+  }
+
+  async function verifyBuilderLevelUnbounded() {
+    if (exactVerifyRun) return;
+    const err = validateBuilderLevel(bLevel);
+    const msgEl = document.getElementById('bMsg');
+    if (err) {
+      msgEl.style.display = 'block';
+      msgEl.className = 'val-pill bad';
+      msgEl.textContent = err;
+      return;
+    }
+
+    const snap = clone(bLevel);
+    let run = null;
+    try {
+      run = startUnboundedSolve(buildSolvePayloadFromLevel(snap, { wantPV: true }));
+      exactVerifyRun = run;
+      document.getElementById('bExactVerify').disabled = true;
+      document.getElementById('bExactVerify').textContent = 'Searching…';
+      document.getElementById('bVerify').disabled = true;
+      document.getElementById('bCancelExactVerify').style.display = 'inline-block';
+      msgEl.style.display = 'block';
+      msgEl.className = 'val-pill';
+      msgEl.textContent = 'Exact search running without a timeout…';
+
+      const res = await run.promise;
+      if (exactVerifyRun !== run) return;
+      saveBuilderSolution(snap, res);
+      msgEl.className = res.status === 'EXACT' ? 'val-pill ok' : 'val-pill warn';
+      msgEl.textContent = `Exact search finished · ${res.status} · ${res.elapsedMs}ms`;
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        msgEl.className = 'val-pill warn';
+        msgEl.textContent = 'Exact verification canceled';
+      } else {
+        msgEl.className = 'val-pill bad';
+        msgEl.textContent = `Exact verification failed: ${err.message}`;
+      }
+      msgEl.style.display = 'block';
+    } finally {
+      if (exactVerifyRun === run) {
+        exactVerifyRun = null;
+        document.getElementById('bExactVerify').disabled = false;
+        document.getElementById('bExactVerify').textContent = 'Exact Verify (No Timeout)';
+        document.getElementById('bVerify').disabled = false;
+        document.getElementById('bCancelExactVerify').style.display = 'none';
+      }
+    }
   }
 
   // =========================================================================
@@ -4311,6 +4437,8 @@
   };
 
   document.getElementById('bVerify').onclick = () => verifyBuilderLevel();
+  document.getElementById('bExactVerify').onclick = () => verifyBuilderLevelUnbounded();
+  document.getElementById('bCancelExactVerify').onclick = () => cancelExactVerification();
 
   document.getElementById('bSolFirst').onclick = () => { if (bSolution) { bSolution.stepIdx = 0; renderBuilderSolution(); } };
   document.getElementById('bSolPrev').onclick = () => { if (bSolution && bSolution.stepIdx > 0) { bSolution.stepIdx--; renderBuilderSolution(); } };
@@ -4350,6 +4478,7 @@
     }
     saveCampaign();
     clearBuilderDraft();
+    cancelExactVerification();
     bOriginalHash = levelHash(saved);
     document.getElementById('builderModal').classList.remove('open');
     loadLevelByIndex(targetIdx);
