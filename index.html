@@ -2128,6 +2128,8 @@
     const BIT_LO = new Int32Array(C), BIT_HI = new Int32Array(C);
     const ADJ8_LO = new Int32Array(C), ADJ8_HI = new Int32Array(C);
     const ADJ4_LO = new Int32Array(C), ADJ4_HI = new Int32Array(C);
+    const ROW_LO = new Int32Array(C), ROW_HI = new Int32Array(C);
+    const COL_LO = new Int32Array(C), COL_HI = new Int32Array(C);
     const RC_LO = new Int32Array(C), RC_HI = new Int32Array(C);
 
     for (let i = 0; i < C; i++) {
@@ -2136,16 +2138,21 @@
     }
     for (let idx = 0; idx < C; idx++) {
       const r = Math.floor(idx / N), c = idx % N;
-      let m8L = 0, m8H = 0, m4L = 0, m4H = 0, rcL = 0, rcH = 0;
+      let m8L = 0, m8H = 0, m4L = 0, m4H = 0;
+      let rowL = 0, rowH = 0, colL = 0, colH = 0, rcL = 0, rcH = 0;
       for (let i = 0; i < C; i++) {
         const rr = Math.floor(i / N), cc = i % N;
         const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
         if (dr <= 1 && dc <= 1 && i !== idx) { m8L |= BIT_LO[i]; m8H |= BIT_HI[i]; }
         if (dr + dc === 1) { m4L |= BIT_LO[i]; m4H |= BIT_HI[i]; }
+        if (rr === r) { rowL |= BIT_LO[i]; rowH |= BIT_HI[i]; }
+        if (cc === c) { colL |= BIT_LO[i]; colH |= BIT_HI[i]; }
         if (rr === r || cc === c) { rcL |= BIT_LO[i]; rcH |= BIT_HI[i]; }
       }
       ADJ8_LO[idx] = m8L; ADJ8_HI[idx] = m8H;
       ADJ4_LO[idx] = m4L; ADJ4_HI[idx] = m4H;
+      ROW_LO[idx] = rowL; ROW_HI[idx] = rowH;
+      COL_LO[idx] = colL; COL_HI[idx] = colH;
       RC_LO[idx] = rcL; RC_HI[idx] = rcH;
     }
 
@@ -2187,9 +2194,10 @@
 
     const RULE_ID = {
       blank: 0, flat: 1, board_color: 2, adj8_color: 3, adj4_color: 4,
-      row_col_color: 5, board_unique_colors: 6, adj8_empty: 7, pair_bonus: 8, board_anti_color: 9
+      row_col_color: 5, board_unique_colors: 6, adj8_empty: 7, pair_bonus: 8, board_anti_color: 9,
+      row_color: 10, column_color: 11
     };
-    const IS_SPATIAL = [0, 0, 0, 1, 1, 1, 0, 1, 1, 0];
+    const IS_SPATIAL = [0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1];
 
     function evalRule(rid, col, val, tgt, cell, cmLo, cmHi, occLo, occHi) {
       switch (rid) {
@@ -2206,6 +2214,16 @@
           const aL = col === tgt ? BIT_LO[cell] : 0;
           const aH = col === tgt ? BIT_HI[cell] : 0;
           return val * pop36((cmLo[tgt] | aL) & RC_LO[cell], (cmHi[tgt] | aH) & RC_HI[cell]);
+        }
+        case 10: {
+          const aL = col === tgt ? BIT_LO[cell] : 0;
+          const aH = col === tgt ? BIT_HI[cell] : 0;
+          return val * pop36((cmLo[tgt] | aL) & ROW_LO[cell], (cmHi[tgt] | aH) & ROW_HI[cell]);
+        }
+        case 11: {
+          const aL = col === tgt ? BIT_LO[cell] : 0;
+          const aH = col === tgt ? BIT_HI[cell] : 0;
+          return val * pop36((cmLo[tgt] | aL) & COL_LO[cell], (cmHi[tgt] | aH) & COL_HI[cell]);
         }
         case 6: {
           let u = 0;
@@ -2300,10 +2318,13 @@
       const symBuf = new Int32Array(8);
       const seenCell = new Uint8Array(C);
 
-      function getActiveSyms() {
+      function getActiveSyms(pMask, cMask) {
         let count = 0;
         symBuf[count++] = 0;
+        const hasAxisSpecificRule = pHand.some((card, i) => (pMask & (1 << i)) && (card.rid === 10 || card.rid === 11))
+          || cHand.some((card, i) => (cMask & (1 << i)) && (card.rid === 10 || card.rid === 11));
         for (let s = 1; s < 8; s++) {
+          if (hasAxisSpecificRule && s !== 2 && s !== 4 && s !== 5) continue;
           const map = SYM[s];
           let ok = true;
           for (let k = 0; k < 5 && ok; k++) {
@@ -2323,9 +2344,9 @@
         return count;
       }
 
-      function getCanonicalEmptyCells(outArr) {
+      function getCanonicalEmptyCells(outArr, pMask, cMask) {
         let nOut = 0;
-        const nSym = getActiveSyms();
+        const nSym = getActiveSyms(pMask, cMask);
         if (nSym === 1) {
           for (let i = 0; i < C; i++) {
             if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) outArr[nOut++] = i;
@@ -2446,7 +2467,7 @@
             if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) { cells[0] = i; nCells = 1; break; }
           }
         } else {
-          nCells = getCanonicalEmptyCells(cells);
+          nCells = getCanonicalEmptyCells(cells, pMask, cMask);
         }
 
         const mvCard = mvCardBufs[ply];
@@ -2565,7 +2586,7 @@
           if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) { rootCells[0] = i; nRootCells = 1; break; }
         }
       } else {
-        nRootCells = getCanonicalEmptyCells(rootCells);
+        nRootCells = getCanonicalEmptyCells(rootCells, startPMask, startCMask);
       }
 
       const rootMoves = [];
