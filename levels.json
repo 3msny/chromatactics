@@ -131,18 +131,94 @@
       "id": "lvl_vzn8x",
       "name": "Level 8",
       "size": 6,
-      "seq": "PPPPPPC",
+      "seq": "PPPPPC",
       "board": "C3R,D4R",
       "p": [
         "R:col:1R",
         "R:col:1R",
         "R:blank",
         "R:blank",
-        "R:blank",
         "R:blank"
       ],
       "c": [
         "R:adj8:2R"
+      ]
+    },
+    {
+      "id": "lvl_noflp",
+      "name": "columns and rows vs surrounding squares",
+      "size": 6,
+      "seq": "PPCCPCCP",
+      "board": "C3R,D4R",
+      "p": [
+        "R:row:1R",
+        "R:row:1R",
+        "R:col:1R",
+        "R:col:1R"
+      ],
+      "c": [
+        "R:adj8:1R",
+        "R:adj8:1R",
+        "R:blank",
+        "R:blank"
+      ]
+    },
+    {
+      "id": "lvl_k5vkr",
+      "name": "row+column vs row and column",
+      "size": 6,
+      "seq": "PCPCPP",
+      "board": "",
+      "p": [
+        "R:rc:1R",
+        "R:blank",
+        "R:blank",
+        "R:blank"
+      ],
+      "c": [
+        "R:row:1R",
+        "R:col:1R"
+      ]
+    },
+    {
+      "id": "lvl_vnf9o",
+      "name": "row&column vs orthogonal + 8 ring",
+      "size": 6,
+      "seq": "PCCPCPCCP",
+      "board": "C3R,D4R",
+      "p": [
+        "R:rc:1R",
+        "R:rc:1R",
+        "R:blank",
+        "R:blank"
+      ],
+      "c": [
+        "R:adj4:1R",
+        "R:adj4:1R",
+        "R:adj8:1R",
+        "R:blank",
+        "R:blank"
+      ]
+    },
+    {
+      "id": "lvl_cfpz6",
+      "name": "level 1",
+      "size": 6,
+      "seq": "PPCCPPCCPP",
+      "board": "C3R,D3B,C4B,D4R",
+      "p": [
+        "R:row:1R",
+        "R:col:1R",
+        "B:row:1B",
+        "B:col:1B",
+        "B:blank",
+        "B:blank"
+      ],
+      "c": [
+        "R:adj8:1R",
+        "B:adj4:3B",
+        "R:blank",
+        "R:blank"
       ]
     }
   ]
