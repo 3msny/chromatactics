@@ -107,6 +107,43 @@
         "R:blank",
         "R:blank"
       ]
+    },
+    {
+      "id": "lvl_h7gt0",
+      "name": "lv 6 (Copy)",
+      "size": 6,
+      "seq": "PCPCCPCP",
+      "board": "C3R,D3R,C4B,D4B",
+      "p": [
+        "B:blank",
+        "R:blank",
+        "B:row:1B",
+        "R:row:1R"
+      ],
+      "c": [
+        "B:blank",
+        "R:blank",
+        "R:col:1R",
+        "B:col:1B"
+      ]
+    },
+    {
+      "id": "lvl_vzn8x",
+      "name": "Level 8",
+      "size": 6,
+      "seq": "PPPPPPC",
+      "board": "C3R,D4R",
+      "p": [
+        "R:col:1R",
+        "R:col:1R",
+        "R:blank",
+        "R:blank",
+        "R:blank",
+        "R:blank"
+      ],
+      "c": [
+        "R:adj8:2R"
+      ]
     }
   ]
 }
