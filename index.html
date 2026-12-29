@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CHROMATACTICS — a puzzle game about colors</title>
+<title>GRIDCARD — 6×6 Optimal Puzzle</title>
 <style>
   :root {
     --bg: #12151a;
@@ -1177,7 +1177,7 @@
     <button class="btn dev-only" id="btnEngine">Engine</button>
     <button class="btn dev-only" id="btnProgression">Levels</button>
     <button class="btn dev-only" id="btnBuilder">Builder</button>
-    <button class="btn btn-mode" id="btnModeToggle" title="Toggle Dev Mode (Shift+D)">DEV</button>
+    <button class="btn btn-mode dev-only" id="btnModeToggle" title="Exit Dev Mode (Shift+D)">DEV ✓</button>
   </div>
 </header>
 
@@ -1219,6 +1219,7 @@
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-primary" id="pNewLevel">+ New Level</button>
         <button class="btn btn-hint" id="pVerifyAll">Verify All</button>
+        <button class="btn" id="pDownloadJson" title="Download levels.json to upload to GitHub">Download levels.json</button>
         <button class="btn" id="pToggleJson">Campaign JSON</button>
         <button class="btn" data-close="progModal">Close</button>
       </div>
@@ -1226,12 +1227,12 @@
     <div class="modal-body">
       <div class="builder-section" id="pJsonSection" style="display:none;">
         <div class="builder-sec-head">
-          <span class="metric-lbl">Compact Campaign JSON (Version 1)</span>
+          <span class="metric-lbl">Compact Campaign JSON (levels.json — Version 1)</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="btn" id="pCopyJson">Copy</button>
-            <button class="btn" id="pDownloadJson">Download .json</button>
             <button class="btn" id="pImportJson">Import</button>
-            <button class="btn" id="pResetCampaign" style="color:var(--bad);">Reset Defaults</button>
+            <button class="btn" id="pReloadRemote">Reload levels.json</button>
+            <button class="btn" id="pResetCampaign" style="color:var(--bad);">Reset Built-in</button>
           </div>
         </div>
         <textarea id="pJsonTa" class="json-ta" spellcheck="false" style="min-height:150px;"></textarea>
@@ -1721,6 +1722,42 @@
   const mkCard = (color, rule, value = 0, targetColor = 0) => ({ color, rule, value, targetColor });
   const cardSig = (c) => `${c.color}|${c.rule}|${c.value}|${c.targetColor ?? 0}`;
   const clone = (x) => JSON.parse(JSON.stringify(x));
+  const fmtSigned = (n) => (n > 0 ? `+${n}` : `${n}`);
+
+  function copyText(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function boardToMasks(board) {
+    const cmLo = [0, 0, 0, 0, 0];
+    const cmHi = [0, 0, 0, 0, 0];
+    let occLo = 0, occHi = 0;
+    for (let i = 0; i < CELLS; i++) {
+      const col = board[i];
+      if (col >= 0 && col < 5) {
+        cmLo[col] |= BIT_LO[i];
+        cmHi[col] |= BIT_HI[i];
+        occLo |= BIT_LO[i];
+        occHi |= BIT_HI[i];
+      }
+    }
+    return { cmLo, cmHi, occLo, occHi };
+  }
+
+  function evalCardOnBoard(cell, card, board) {
+    const rule = CARD_RULES[card.rule];
+    if (!rule) return 0;
+    return rule.eval(cell, card, boardToMasks(board));
+  }
 
   // =========================================================================
   // 2. COMPACT CAMPAIGN ENCODING (VERSIONED JSON + COMPACT TOKENS)
@@ -1907,25 +1944,55 @@
   const KEY_SOLVE_CACHE = 'gridcard_solve_cache_v1';
 
   let campaign = [];
+  let remoteCampaign = null;
+  let campaignSource = 'Built-in';
   let progress = { completedIds: [], currentId: null };
   let solveCache = {};
   let currentLevelIdx = 0;
   let isDevMode = new URLSearchParams(window.location.search).get('dev') === '1';
 
-  function loadStorage() {
+  // Core game state
+  let activeLevel = null;
+  let game = null;
+  let selectedCardIdx = null;
+  let hoverCell = null;
+  let hintMove = null;
+  let cpuThinking = false;
+  let cpuPickingIdx = null;
+  let lastPlacedCell = null;
+  let lastPlacedPts = null;
+  let cpuTimer = null;
+  let autoAdvanceTimer = null;
+  let autoRetryTimer = null;
+
+  function setDevMode(flag) {
+    isDevMode = !!flag;
+    document.body.classList.toggle('dev-mode', isDevMode);
+    if (!isDevMode) {
+      hintMove = null;
+      document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open'));
+    }
+    if (game) {
+      renderTopbar();
+      renderHands();
+      renderBoard();
+    }
+  }
+
+  async function fetchRemoteLevels() {
     try {
-      const rawCamp = localStorage.getItem(KEY_CAMPAIGN);
-      if (rawCamp) {
-        const parsed = JSON.parse(rawCamp);
-        if (parsed && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
-          campaign = parsed.levels.map((lv, i) => decodeLevel(lv, i));
-        }
+      const res = await fetch(`./levels.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const parsed = await res.json();
+      const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.levels) ? parsed.levels : null);
+      if (list && list.length > 0) {
+        return list.map((lv, i) => decodeLevel(lv, i));
       }
     } catch (_) {}
-    if (!campaign.length) {
-      campaign = DEFAULT_CAMPAIGN_DATA.levels.map((lv, i) => decodeLevel(lv, i));
-    }
+    return null;
+  }
 
+  async function loadStorage() {
     try {
       const rawProg = localStorage.getItem(KEY_PROGRESS);
       if (rawProg) {
@@ -1938,9 +2005,39 @@
       const rawCache = localStorage.getItem(KEY_SOLVE_CACHE);
       if (rawCache) solveCache = JSON.parse(rawCache) || {};
     } catch (_) {}
+
+    let localDraft = null;
+    try {
+      const rawCamp = localStorage.getItem(KEY_CAMPAIGN);
+      if (rawCamp) {
+        const parsed = JSON.parse(rawCamp);
+        if (parsed && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
+          localDraft = parsed.levels.map((lv, i) => decodeLevel(lv, i));
+        }
+      }
+    } catch (_) {}
+
+    remoteCampaign = await fetchRemoteLevels();
+
+    if (remoteCampaign) {
+      if (isDevMode && localDraft) {
+        campaign = localDraft;
+        campaignSource = 'Dev Draft (local)';
+      } else {
+        campaign = clone(remoteCampaign);
+        campaignSource = 'levels.json';
+      }
+    } else if (localDraft) {
+      campaign = localDraft;
+      campaignSource = 'Local Draft';
+    } else {
+      campaign = DEFAULT_CAMPAIGN_DATA.levels.map((lv, i) => decodeLevel(lv, i));
+      campaignSource = 'Built-in';
+    }
   }
 
   function saveCampaign() {
+    campaignSource = 'Dev Draft (local)';
     try {
       localStorage.setItem(KEY_CAMPAIGN, JSON.stringify(encodeCampaign(campaign)));
     } catch (_) {}
@@ -1958,593 +2055,785 @@
     } catch (_) {}
   }
 
-  function setDevMode(flag) {
-    isDevMode = Boolean(flag);
-    document.body.classList.toggle('dev-mode', isDevMode);
-    document.getElementById('btnModeToggle').textContent = isDevMode ? 'DEV ✓' : 'DEV';
-    if (!isDevMode) {
-      ['progModal', 'engineModal', 'builderModal'].forEach(id => {
-        document.getElementById(id).classList.remove('open');
-      });
-      hintState = null;
-      if (game) {
-        renderHands();
-        renderBoard();
-      }
-    }
+  function clearTimers() {
+    if (cpuTimer) { clearTimeout(cpuTimer); cpuTimer = null; }
+    if (autoAdvanceTimer) { clearTimeout(autoAdvanceTimer); autoAdvanceTimer = null; }
+    if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
   }
 
   // =========================================================================
-  // 4. EXACT NEGAMAX ALPHA-BETA SOLVER (6x6 / 36-BIT SPLIT BITBOARDS)
+  // 4. EXACT 6x6 NEGAMAX ALPHA-BETA SOLVER (WEB WORKER + SYNC FALLBACK)
   // =========================================================================
-  function getWorkerSource() {
-    return `
-      const N = 6, CELLS = 36, MASK18 = 0x3FFFF;
-      const POP16 = new Uint8Array(65536);
-      for (let i = 1; i < 65536; i++) POP16[i] = POP16[i >> 1] + (i & 1);
-      const pop36 = (lo, hi) => POP16[lo & 0xFFFF] + POP16[lo >>> 16] + POP16[hi & 0xFFFF] + POP16[hi >>> 16];
+  function createSolverCore() {
+    const N = 6, C = 36, M18 = 0x3FFFF;
+    const POP16 = new Uint8Array(65536);
+    for (let i = 1; i < 65536; i++) POP16[i] = POP16[i >> 1] + (i & 1);
+    const pop36 = (lo, hi) => POP16[lo & 0xFFFF] + POP16[lo >>> 16] + POP16[hi & 0xFFFF] + POP16[hi >>> 16];
 
-      const BIT_LO = new Int32Array(CELLS), BIT_HI = new Int32Array(CELLS);
-      for (let i = 0; i < CELLS; i++) {
-        BIT_LO[i] = i < 18 ? (1 << i) : 0;
-        BIT_HI[i] = i >= 18 ? (1 << (i - 18)) : 0;
+    const BIT_LO = new Int32Array(C), BIT_HI = new Int32Array(C);
+    const ADJ8_LO = new Int32Array(C), ADJ8_HI = new Int32Array(C);
+    const ADJ4_LO = new Int32Array(C), ADJ4_HI = new Int32Array(C);
+    const RC_LO = new Int32Array(C), RC_HI = new Int32Array(C);
+
+    for (let i = 0; i < C; i++) {
+      BIT_LO[i] = i < 18 ? (1 << i) : 0;
+      BIT_HI[i] = i >= 18 ? (1 << (i - 18)) : 0;
+    }
+    for (let idx = 0; idx < C; idx++) {
+      const r = Math.floor(idx / N), c = idx % N;
+      let m8L = 0, m8H = 0, m4L = 0, m4H = 0, rcL = 0, rcH = 0;
+      for (let i = 0; i < C; i++) {
+        const rr = Math.floor(i / N), cc = i % N;
+        const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
+        if (dr <= 1 && dc <= 1 && i !== idx) { m8L |= BIT_LO[i]; m8H |= BIT_HI[i]; }
+        if (dr + dc === 1) { m4L |= BIT_LO[i]; m4H |= BIT_HI[i]; }
+        if (rr === r || cc === c) { rcL |= BIT_LO[i]; rcH |= BIT_HI[i]; }
       }
+      ADJ8_LO[idx] = m8L; ADJ8_HI[idx] = m8H;
+      ADJ4_LO[idx] = m4L; ADJ4_HI[idx] = m4H;
+      RC_LO[idx] = rcL; RC_HI[idx] = rcH;
+    }
 
-      const ADJ8_LO = new Int32Array(CELLS), ADJ8_HI = new Int32Array(CELLS);
-      const ADJ4_LO = new Int32Array(CELLS), ADJ4_HI = new Int32Array(CELLS);
-      const ROW_COL_LO = new Int32Array(CELLS), ROW_COL_HI = new Int32Array(CELLS);
-      for (let idx = 0; idx < CELLS; idx++) {
-        const r = Math.floor(idx / N), c = idx % N;
-        let m8Lo = 0, m8Hi = 0, m4Lo = 0, m4Hi = 0, rcLo = 0, rcHi = 0;
-        for (let i = 0; i < CELLS; i++) {
-          const rr = Math.floor(i / N), cc = i % N;
-          const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
-          if (dr <= 1 && dc <= 1 && i !== idx) { m8Lo |= BIT_LO[i]; m8Hi |= BIT_HI[i]; }
-          if (dr + dc === 1) { m4Lo |= BIT_LO[i]; m4Hi |= BIT_HI[i]; }
-          if (rr === r || cc === c) { rcLo |= BIT_LO[i]; rcHi |= BIT_HI[i]; }
+    // D4 symmetry tables for 6x6 grid
+    const SYM = Array.from({ length: 8 }, () => new Uint8Array(C));
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = r * N + c;
+        const coords = [
+          [r, c],
+          [c, N - 1 - r],
+          [N - 1 - r, N - 1 - c],
+          [N - 1 - c, r],
+          [r, N - 1 - c],
+          [N - 1 - r, c],
+          [c, r],
+          [N - 1 - c, N - 1 - r]
+        ];
+        for (let s = 0; s < 8; s++) SYM[s][i] = coords[s][0] * N + coords[s][1];
+      }
+    }
+
+    // Deterministic xorshift32 Zobrist keys (64-bit split into two 32-bit ints)
+    let seed = 0x9e3779b9;
+    const rng32 = () => {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      return seed >>> 0;
+    };
+    const Z_CELL_A = new Uint32Array(C * 5), Z_CELL_B = new Uint32Array(C * 5);
+    for (let i = 0; i < C * 5; i++) { Z_CELL_A[i] = rng32(); Z_CELL_B[i] = rng32(); }
+    const Z_PMASK_A = new Uint32Array(256), Z_PMASK_B = new Uint32Array(256);
+    const Z_CMASK_A = new Uint32Array(256), Z_CMASK_B = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      Z_PMASK_A[i] = rng32(); Z_PMASK_B[i] = rng32();
+      Z_CMASK_A[i] = rng32(); Z_CMASK_B[i] = rng32();
+    }
+    const Z_PLY_A = new Uint32Array(40), Z_PLY_B = new Uint32Array(40);
+    for (let i = 0; i < 40; i++) { Z_PLY_A[i] = rng32(); Z_PLY_B[i] = rng32(); }
+
+    const RULE_ID = {
+      blank: 0, flat: 1, board_color: 2, adj8_color: 3, adj4_color: 4,
+      row_col_color: 5, board_unique_colors: 6, adj8_empty: 7, pair_bonus: 8, board_anti_color: 9
+    };
+    const IS_SPATIAL = [0, 0, 0, 1, 1, 1, 0, 1, 1, 0];
+
+    function evalRule(rid, col, val, tgt, cell, cmLo, cmHi, occLo, occHi) {
+      switch (rid) {
+        case 0: return 0;
+        case 1: return val;
+        case 2: {
+          const aL = col === tgt ? BIT_LO[cell] : 0;
+          const aH = col === tgt ? BIT_HI[cell] : 0;
+          return val * pop36(cmLo[tgt] | aL, cmHi[tgt] | aH);
         }
-        ADJ8_LO[idx] = m8Lo; ADJ8_HI[idx] = m8Hi;
-        ADJ4_LO[idx] = m4Lo; ADJ4_HI[idx] = m4Hi;
-        ROW_COL_LO[idx] = rcLo; ROW_COL_HI[idx] = rcHi;
-      }
-
-      const SYMS = [];
-      for (let k = 0; k < 8; k++) {
-        const p = new Uint8Array(CELLS);
-        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
-          let rr = r, cc = c;
-          if (k & 4) cc = (N - 1) - cc;
-          for (let t = 0; t < (k & 3); t++) { const nr = cc, nc = (N - 1) - rr; rr = nr; cc = nc; }
-          p[r * N + c] = rr * N + cc;
+        case 3: return val * pop36(cmLo[tgt] & ADJ8_LO[cell], cmHi[tgt] & ADJ8_HI[cell]);
+        case 4: return val * pop36(cmLo[tgt] & ADJ4_LO[cell], cmHi[tgt] & ADJ4_HI[cell]);
+        case 5: {
+          const aL = col === tgt ? BIT_LO[cell] : 0;
+          const aH = col === tgt ? BIT_HI[cell] : 0;
+          return val * pop36((cmLo[tgt] | aL) & RC_LO[cell], (cmHi[tgt] | aH) & RC_HI[cell]);
         }
-        SYMS.push(p);
-      }
-
-      let seed = 0x9e3779b9;
-      function rand32() {
-        seed ^= seed << 13; seed >>>= 0;
-        seed ^= seed >>> 17; seed >>>= 0;
-        seed ^= seed << 5; seed >>>= 0;
-        return seed >>> 0;
-      }
-      const Z_CELL_A = new Uint32Array(CELLS * 6), Z_CELL_B = new Uint32Array(CELLS * 6);
-      for (let i = 0; i < CELLS * 6; i++) { Z_CELL_A[i] = rand32(); Z_CELL_B[i] = rand32(); }
-      const Z_PLY_A = new Uint32Array(40), Z_PLY_B = new Uint32Array(40);
-      for (let i = 0; i < 40; i++) { Z_PLY_A[i] = rand32(); Z_PLY_B[i] = rand32(); }
-
-      function isSpatial(rule) {
-        return rule === 'adj8_color' || rule === 'adj4_color' || rule === 'row_col_color' || rule === 'adj8_empty' || rule === 'pair_bonus';
-      }
-
-      function evalCard(cell, card, occLo, occHi, cmLo, cmHi) {
-        const v = card.value, col = card.color, t = card.targetColor | 0;
-        switch (card.rule) {
-          case 'blank': return 0;
-          case 'flat': return v;
-          case 'board_color': {
-            const aLo = col === t ? BIT_LO[cell] : 0;
-            const aHi = col === t ? BIT_HI[cell] : 0;
-            return v * pop36(cmLo[t] | aLo, cmHi[t] | aHi);
-          }
-          case 'adj8_color':
-            return v * pop36(cmLo[t] & ADJ8_LO[cell], cmHi[t] & ADJ8_HI[cell]);
-          case 'adj4_color':
-            return v * pop36(cmLo[t] & ADJ4_LO[cell], cmHi[t] & ADJ4_HI[cell]);
-          case 'row_col_color': {
-            const aLo = col === t ? BIT_LO[cell] : 0;
-            const aHi = col === t ? BIT_HI[cell] : 0;
-            return v * pop36((cmLo[t] | aLo) & ROW_COL_LO[cell], (cmHi[t] | aHi) & ROW_COL_HI[cell]);
-          }
-          case 'board_unique_colors': {
-            let u = 0;
-            for (let k = 0; k < 5; k++) {
-              const lo = cmLo[k] | (col === k ? BIT_LO[cell] : 0);
-              const hi = cmHi[k] | (col === k ? BIT_HI[cell] : 0);
-              if (lo || hi) u++;
-            }
-            return v * u;
-          }
-          case 'adj8_empty':
-            return v * pop36(ADJ8_LO[cell] & ((~occLo) & MASK18), ADJ8_HI[cell] & ((~occHi) & MASK18));
-          case 'pair_bonus':
-            return ((cmLo[t] & ADJ8_LO[cell]) || (cmHi[t] & ADJ8_HI[cell])) ? v : 0;
-          case 'board_anti_color': {
-            const aLo = col === t ? BIT_LO[cell] : 0;
-            const aHi = col === t ? BIT_HI[cell] : 0;
-            return -v * pop36(cmLo[t] | aLo, cmHi[t] | aHi);
-          }
-          default: return 0;
-        }
-      }
-
-      function solve(req) {
-        const t0 = performance.now();
-        let deadline = t0 + (req.timeBudget || 2000);
-        const turnSeq = req.turnSeq;
-        const T = turnSeq.length;
-        const startOccLo = req.occLo | 0, startOccHi = req.occHi | 0;
-        const cmLo = new Int32Array(req.cmLo);
-        const cmHi = new Int32Array(req.cmHi);
-        const cells = new Int8Array(CELLS);
-        for (let i = 0; i < CELLS; i++) {
-          let found = 5;
+        case 6: {
+          let u = 0;
           for (let k = 0; k < 5; k++) {
-            if ((cmLo[k] & BIT_LO[i]) || (cmHi[k] & BIT_HI[i])) { found = k; break; }
+            const lo = cmLo[k] | (col === k ? BIT_LO[cell] : 0);
+            const hi = cmHi[k] | (col === k ? BIT_HI[cell] : 0);
+            if (lo || hi) u++;
           }
-          cells[i] = found;
+          return val * u;
         }
-
-        const typesP = req.typesP, typesC = req.typesC;
-        const cntP = new Uint8Array(req.cntP), cntC = new Uint8Array(req.cntC);
-        const zPA = new Uint32Array(typesP.length * 37), zPB = new Uint32Array(typesP.length * 37);
-        const zCA = new Uint32Array(typesC.length * 37), zCB = new Uint32Array(typesC.length * 37);
-        for (let i = 0; i < zPA.length; i++) { zPA[i] = rand32(); zPB[i] = rand32(); }
-        for (let i = 0; i < zCA.length; i++) { zCA[i] = rand32(); zCB[i] = rand32(); }
-
-        if (T === 0) {
-          return { requestId: req.requestId, status: 'EXACT', value: 0, rootOwner: 'P', candidates: [], pv: [], nodes: 0, ttHits: 0, elapsedMs: 0 };
+        case 7: return val * pop36(ADJ8_LO[cell] & ((~occLo) & M18), ADJ8_HI[cell] & ((~occHi) & M18));
+        case 8: return ((cmLo[tgt] & ADJ8_LO[cell]) || (cmHi[tgt] & ADJ8_HI[cell])) ? val : 0;
+        case 9: {
+          const aL = col === tgt ? BIT_LO[cell] : 0;
+          const aH = col === tgt ? BIT_HI[cell] : 0;
+          return -val * pop36(cmLo[tgt] | aL, cmHi[tgt] | aH);
         }
+      }
+      return 0;
+    }
 
-        let nodes = 0, ttHits = 0, aborted = false;
-        const TT = new Map();
-        const EXACT = 0, LOWER = 1, UPPER = 2;
+    function solve(req) {
+      const t0 = performance.now();
+      const timeLimit = req.timeLimitMs || 3500;
+      const turnSeq = req.turnSeq;
+      const totalPlies = turnSeq.length;
+      const startPly = req.ply | 0;
 
-        function hash(ply) {
-          let ha = Z_PLY_A[ply], hb = Z_PLY_B[ply];
-          for (let i = 0; i < CELLS; i++) { const idx = i * 6 + cells[i]; ha ^= Z_CELL_A[idx]; hb ^= Z_CELL_B[idx]; }
-          for (let i = 0; i < cntP.length; i++) { const idx = i * 37 + cntP[i]; ha ^= zPA[idx]; hb ^= zPB[idx]; }
-          for (let i = 0; i < cntC.length; i++) { const idx = i * 37 + cntC[i]; ha ^= zCA[idx]; hb ^= zCB[idx]; }
-          return (ha * 4294967296) + hb;
+      const pHand = req.pHand.map(c => ({
+        color: c.color | 0,
+        rid: RULE_ID[c.rule] ?? 0,
+        value: c.value | 0,
+        target: c.targetColor | 0,
+        sig: `${c.color}|${c.rule}|${c.value}|${c.targetColor | 0}`
+      }));
+      const cHand = req.cHand.map(c => ({
+        color: c.color | 0,
+        rid: RULE_ID[c.rule] ?? 0,
+        value: c.value | 0,
+        target: c.targetColor | 0,
+        sig: `${c.color}|${c.rule}|${c.value}|${c.targetColor | 0}`
+      }));
+
+      const cmLo = new Int32Array(5), cmHi = new Int32Array(5);
+      let occLo = 0, occHi = 0;
+      let zA = 0, zB = 0;
+      for (let i = 0; i < C; i++) {
+        const col = req.board[i];
+        if (col >= 0 && col < 5) {
+          cmLo[col] |= BIT_LO[i];
+          cmHi[col] |= BIT_HI[i];
+          occLo |= BIT_LO[i];
+          occHi |= BIT_HI[i];
+          zA = (zA ^ Z_CELL_A[i * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[i * 5 + col]) >>> 0;
         }
+      }
 
-        function anySpatialLeft() {
-          for (let i = 0; i < cntP.length; i++) if (cntP[i] > 0 && isSpatial(typesP[i].rule)) return true;
-          for (let i = 0; i < cntC.length; i++) if (cntC[i] > 0 && isSpatial(typesC[i].rule)) return true;
-          return false;
-        }
+      const startPMask = req.pMask | 0;
+      const startCMask = req.cMask | 0;
 
-        function findFirstEmpty(occLo, occHi) {
-          const eLo = (~occLo) & MASK18, eHi = (~occHi) & MASK18;
-          for (let i = 0; i < CELLS; i++) {
-            if ((eLo & BIT_LO[i]) || (eHi & BIT_HI[i])) return i;
-          }
-          return -1;
-        }
-
-        function symOrbits(occLo, occHi) {
-          const stab = [];
-          for (let s = 1; s < 8; s++) {
-            const p = SYMS[s];
-            let ok = true;
-            for (let i = 0; i < CELLS; i++) if (cells[i] !== cells[p[i]]) { ok = false; break; }
-            if (ok) stab.push(p);
-          }
-          const reps = [];
-          let seenLo = 0, seenHi = 0;
-          for (let i = 0; i < CELLS; i++) {
-            const bLo = BIT_LO[i], bHi = BIT_HI[i];
-            if ((occLo & bLo) || (occHi & bHi) || (seenLo & bLo) || (seenHi & bHi)) continue;
-            reps.push(i);
-            seenLo |= bLo; seenHi |= bHi;
-            for (let s = 0; s < stab.length; s++) {
-              const j = stab[s][i];
-              seenLo |= BIT_LO[j]; seenHi |= BIT_HI[j];
-            }
-          }
-          return reps;
-        }
-
-        function negamax(ply, occLo, occHi, alpha, beta, depthLeft) {
-          if (ply === T || depthLeft === 0) return 0;
-          nodes++;
-          if ((nodes & 4095) === 0 && performance.now() > deadline) { aborted = true; return 0; }
-
-          const origAlpha = alpha;
-          const key = hash(ply);
-          const tt = TT.get(key);
-          if (tt !== undefined && tt.depth >= depthLeft) {
-            ttHits++;
-            if (tt.flag === EXACT) return tt.val;
-            if (tt.flag === LOWER && tt.val > alpha) alpha = tt.val;
-            else if (tt.flag === UPPER && tt.val < beta) beta = tt.val;
-            if (alpha >= beta) return tt.val;
-          }
-
-          const owner = turnSeq[ply];
-          const types = owner === 'P' ? typesP : typesC;
-          const cnt = owner === 'P' ? cntP : cntC;
-
-          if (ply === T - 1 || depthLeft === 1) {
-            const eLo = (~occLo) & MASK18, eHi = (~occHi) & MASK18;
-            const firstEmpty = findFirstEmpty(occLo, occHi);
-            let best = -1e9, bestCode = -1;
-            for (let ti = 0; ti < types.length; ti++) {
-              if (cnt[ti] === 0) continue;
-              const card = types[ti];
-              if (!isSpatial(card.rule)) {
-                const g = evalCard(firstEmpty, card, occLo, occHi, cmLo, cmHi);
-                if (g > best) { best = g; bestCode = (ti << 6) | firstEmpty; }
-              } else {
-                for (let cell = 0; cell < CELLS; cell++) {
-                  if (!((eLo & BIT_LO[cell]) || (eHi & BIT_HI[cell]))) continue;
-                  const g = evalCard(cell, card, occLo, occHi, cmLo, cmHi);
-                  if (g > best) { best = g; bestCode = (ti << 6) | cell; }
-                }
-              }
-            }
-            TT.set(key, { val: best, flag: EXACT, depth: depthLeft, bestCode });
-            return best;
-          }
-
-          const sameNext = (ply + 1 < T) && (turnSeq[ply + 1] === owner);
-          const spatialLeft = anySpatialLeft();
-          const cellList = spatialLeft ? symOrbits(occLo, occHi) : [findFirstEmpty(occLo, occHi)];
-
-          const moves = [];
-          const ttBest = tt ? tt.bestCode : -1;
-          for (let ti = 0; ti < types.length; ti++) {
-            if (cnt[ti] === 0) continue;
-            const card = types[ti];
-            for (let ci = 0; ci < cellList.length; ci++) {
-              const cell = cellList[ci];
-              const gain = evalCard(cell, card, occLo, occHi, cmLo, cmHi);
-              const code = (ti << 6) | cell;
-              moves.push({ ti, cell, gain, code, ord: (code === ttBest ? 100000 : 0) + gain });
-            }
-          }
-          moves.sort((a, b) => b.ord - a.ord);
-
-          let best = -1e9, bestCode = -1;
-          for (let m = 0; m < moves.length; m++) {
-            const mv = moves[m];
-            const card = types[mv.ti];
-            const bLo = BIT_LO[mv.cell], bHi = BIT_HI[mv.cell];
-            cnt[mv.ti]--; cmLo[card.color] |= bLo; cmHi[card.color] |= bHi; cells[mv.cell] = card.color;
-
-            let score;
-            if (sameNext) score = mv.gain + negamax(ply + 1, occLo | bLo, occHi | bHi, alpha - mv.gain, beta - mv.gain, depthLeft - 1);
-            else score = mv.gain - negamax(ply + 1, occLo | bLo, occHi | bHi, mv.gain - beta, mv.gain - alpha, depthLeft - 1);
-
-            cnt[mv.ti]++; cmLo[card.color] ^= bLo; cmHi[card.color] ^= bHi; cells[mv.cell] = 5;
-            if (aborted) return 0;
-            if (score > best) { best = score; bestCode = mv.code; }
-            if (score > alpha) alpha = score;
-            if (alpha >= beta) break;
-          }
-
-          if (!aborted) {
-            let flag = EXACT;
-            if (best <= origAlpha) flag = UPPER;
-            else if (best >= beta) flag = LOWER;
-            TT.set(key, { val: best, flag, depth: depthLeft, bestCode });
-          }
-          return best;
-        }
-
-        const rootOwner = turnSeq[0];
-        const rootSameNext = (T > 1) && (turnSeq[1] === rootOwner);
-        const rootTypes = rootOwner === 'P' ? typesP : typesC;
-        const rootCnt = rootOwner === 'P' ? cntP : cntC;
-        const rootSpatial = anySpatialLeft();
-        const rootCells = rootSpatial ? symOrbits(startOccLo, startOccHi) : [findFirstEmpty(startOccLo, startOccHi)];
-
-        let rootMoves = [];
-        for (let ti = 0; ti < rootTypes.length; ti++) {
-          if (rootCnt[ti] === 0) continue;
-          const card = rootTypes[ti];
-          for (let ci = 0; ci < rootCells.length; ci++) {
-            const cell = rootCells[ci];
-            const gain = evalCard(cell, card, startOccLo, startOccHi, cmLo, cmHi);
-            rootMoves.push({ ti, card, cell, gain, value: gain });
-          }
-        }
-        rootMoves.sort((a, b) => b.gain - a.gain);
-
-        let completedDepth = 0;
-        let finalCandidates = rootMoves.slice();
-
-        for (let depth = 1; depth <= T; depth++) {
-          aborted = false;
-          const curRes = [];
-          let bestRoot = -1e9;
-          for (let m = 0; m < rootMoves.length; m++) {
-            const mv = rootMoves[m];
-            const bLo = BIT_LO[mv.cell], bHi = BIT_HI[mv.cell];
-            rootCnt[mv.ti]--; cmLo[mv.card.color] |= bLo; cmHi[mv.card.color] |= bHi; cells[mv.cell] = mv.card.color;
-
-            let score;
-            if (T === 1 || depth === 1) {
-              score = mv.gain;
-            } else {
-              const rAlpha = (depth >= 5 && bestRoot > -1e8) ? (bestRoot - 4) : -1e9;
-              if (rootSameNext) {
-                score = mv.gain + negamax(1, startOccLo | bLo, startOccHi | bHi, rAlpha - mv.gain, 1e9, depth - 1);
-              } else {
-                score = mv.gain - negamax(1, startOccLo | bLo, startOccHi | bHi, -1e9, mv.gain - rAlpha, depth - 1);
-              }
-            }
-
-            rootCnt[mv.ti]++; cmLo[mv.card.color] ^= bLo; cmHi[mv.card.color] ^= bHi; cells[mv.cell] = 5;
-            if (aborted) break;
-            if (score > bestRoot) bestRoot = score;
-            curRes.push({ ti: mv.ti, card: mv.card, cell: mv.cell, gain: mv.gain, value: score });
-          }
-          if (aborted) break;
-          curRes.sort((a, b) => (b.value - a.value) || (b.gain - a.gain));
-          rootMoves = curRes;
-          finalCandidates = curRes;
-          completedDepth = depth;
-        }
-
-        const pv = [];
-        if (finalCandidates.length > 0 && completedDepth > 0) {
-          let curOccLo = startOccLo, curOccHi = startOccHi;
-          const first = finalCandidates[0];
-          pv.push({ player: rootOwner, card: first.card, cell: first.cell, gain: first.gain });
-          const fti = first.ti;
-          if (rootOwner === 'P') cntP[fti]--; else cntC[fti]--;
-          cmLo[first.card.color] |= BIT_LO[first.cell];
-          cmHi[first.card.color] |= BIT_HI[first.cell];
-          cells[first.cell] = first.card.color;
-          curOccLo |= BIT_LO[first.cell];
-          curOccHi |= BIT_HI[first.cell];
-
-          for (let p = 1; p < completedDepth && p < T; p++) {
-            const own = turnSeq[p];
-            const tps = own === 'P' ? typesP : typesC;
-            const ct = own === 'P' ? cntP : cntC;
-            const remDepth = completedDepth - p;
-
-            let chosenTi = -1, chosenCell = -1;
-            const entry = TT.get(hash(p));
-            if (entry && entry.flag === EXACT && entry.depth >= remDepth && entry.bestCode >= 0) {
-              const ti = entry.bestCode >> 6, cell = entry.bestCode & 63;
-              if (tps[ti] && ct[ti] > 0 && !((curOccLo & BIT_LO[cell]) || (curOccHi & BIT_HI[cell]))) {
-                chosenTi = ti;
-                chosenCell = cell;
-              }
-            }
-
-            if (chosenTi === -1) {
-              const sameNext = (p + 1 < T) && (turnSeq[p + 1] === own);
-              const spLeft = anySpatialLeft();
-              const orbs = spLeft ? symOrbits(curOccLo, curOccHi) : [findFirstEmpty(curOccLo, curOccHi)];
-              let bestScore = -1e9, bestGain = -1e9;
-              aborted = false;
-              deadline = performance.now() + 500;
-              for (let ti = 0; ti < tps.length; ti++) {
-                if (ct[ti] === 0) continue;
-                const card = tps[ti];
-                for (let ci = 0; ci < orbs.length; ci++) {
-                  const cell = orbs[ci];
-                  const gain = evalCard(cell, card, curOccLo, curOccHi, cmLo, cmHi);
-                  const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
-                  ct[ti]--; cmLo[card.color] |= bLo; cmHi[card.color] |= bHi; cells[cell] = card.color;
-                  let score;
-                  if (p + 1 === T || remDepth === 1) score = gain;
-                  else if (sameNext) score = gain + negamax(p + 1, curOccLo | bLo, curOccHi | bHi, -1e9, 1e9, remDepth - 1);
-                  else score = gain - negamax(p + 1, curOccLo | bLo, curOccHi | bHi, -1e9, 1e9, remDepth - 1);
-                  ct[ti]++; cmLo[card.color] ^= bLo; cmHi[card.color] ^= bHi; cells[cell] = 5;
-                  if (aborted) break;
-                  if (score > bestScore || (score === bestScore && gain > bestGain)) {
-                    bestScore = score;
-                    bestGain = gain;
-                    chosenTi = ti;
-                    chosenCell = cell;
-                  }
-                }
-                if (aborted) break;
-              }
-            }
-
-            if (chosenTi === -1) break;
-            const card = tps[chosenTi];
-            const gain = evalCard(chosenCell, card, curOccLo, curOccHi, cmLo, cmHi);
-            pv.push({ player: own, card, cell: chosenCell, gain });
-            ct[chosenTi]--;
-            cmLo[card.color] |= BIT_LO[chosenCell];
-            cmHi[card.color] |= BIT_HI[chosenCell];
-            cells[chosenCell] = card.color;
-            curOccLo |= BIT_LO[chosenCell];
-            curOccHi |= BIT_HI[chosenCell];
-          }
-        }
-
-        const bestVal = finalCandidates[0] ? finalCandidates[0].value : 0;
+      if (startPly >= totalPlies) {
         return {
-          requestId: req.requestId,
-          status: completedDepth === T ? 'EXACT' : ('DEPTH-' + completedDepth),
-          value: rootOwner === 'P' ? bestVal : -bestVal,
-          rootOwner,
-          candidates: finalCandidates.slice(0, 10),
-          pv,
-          nodes, ttHits,
-          elapsedMs: Math.round(performance.now() - t0)
+          valueForP: (req.pScore | 0) - (req.cScore | 0),
+          remainingForMover: 0,
+          bestMove: null,
+          pv: [],
+          candidates: [],
+          nodes: 1,
+          ttHits: 0,
+          elapsedMs: 0,
+          status: 'EXACT'
         };
       }
 
-      self.onmessage = (e) => self.postMessage(solve(e.data));
-    `;
-  }
+      // Transposition Table (2^18 entries = 262,144 slots)
+      const TT_BITS = 18;
+      const TT_SIZE = 1 << TT_BITS;
+      const TT_MASK = TT_SIZE - 1;
+      const ttKeyA = new Uint32Array(TT_SIZE);
+      const ttKeyB = new Uint32Array(TT_SIZE);
+      const ttVal = new Int16Array(TT_SIZE);
+      const ttFlag = new Uint8Array(TT_SIZE); // 0=empty, 1=exact, 2=lower, 3=upper
+      const ttMove = new Int16Array(TT_SIZE); // (cardIdx << 6) | cell
+      const ttDepth = new Uint8Array(TT_SIZE);
 
-  let worker = null;
-  let reqSeq = 0;
-  const pendingCbs = new Map();
+      let nodes = 0;
+      let ttHits = 0;
+      let timedOut = false;
 
-  try {
-    const blob = new Blob([getWorkerSource()], { type: 'application/javascript' });
-    worker = new Worker(URL.createObjectURL(blob));
-    worker.onmessage = (e) => {
-      const cb = pendingCbs.get(e.data.requestId);
-      if (cb) { pendingCbs.delete(e.data.requestId); cb(e.data); }
-    };
-  } catch (_) { worker = null; }
+      // Helper: compute canonical empty cells under D4 symmetries preserving current board colors
+      const symBuf = new Int32Array(8);
+      const seenCell = new Uint8Array(C);
 
-  function groupCards(hand) {
-    const map = new Map(), types = [], cnt = [];
-    for (const c of hand) {
-      if (c.played) continue;
-      const s = cardSig(c);
-      if (!map.has(s)) { map.set(s, types.length); types.push({ ...c, sig: s }); cnt.push(0); }
-      cnt[map.get(s)]++;
-    }
-    return { types, cnt };
-  }
-
-  function boardMasks(board) {
-    let occLo = 0, occHi = 0;
-    const cmLo = [0, 0, 0, 0, 0];
-    const cmHi = [0, 0, 0, 0, 0];
-    for (let i = 0; i < CELLS; i++) {
-      const col = board[i];
-      if (col >= 0) {
-        occLo |= BIT_LO[i]; occHi |= BIT_HI[i];
-        cmLo[col] |= BIT_LO[i]; cmHi[col] |= BIT_HI[i];
+      function getActiveSyms() {
+        let count = 0;
+        symBuf[count++] = 0;
+        for (let s = 1; s < 8; s++) {
+          const map = SYM[s];
+          let ok = true;
+          for (let k = 0; k < 5 && ok; k++) {
+            const lo = cmLo[k], hi = cmHi[k];
+            if (!lo && !hi) continue;
+            for (let i = 0; i < C; i++) {
+              const bit = i < 18 ? (lo & (1 << i)) : (hi & (1 << (i - 18)));
+              if (bit) {
+                const j = map[i];
+                const bit2 = j < 18 ? (lo & (1 << j)) : (hi & (1 << (j - 18)));
+                if (!bit2) { ok = false; break; }
+              }
+            }
+          }
+          if (ok) symBuf[count++] = s;
+        }
+        return count;
       }
-    }
-    return { occLo, occHi, cmLo, cmHi };
-  }
 
-  function solvePosition(stateObj, cb, timeBudget = 2200) {
-    const requestId = ++reqSeq;
-    const gP = groupCards(stateObj.pHand);
-    const gC = groupCards(stateObj.cHand);
-    const masks = boardMasks(stateObj.board);
-    const req = {
-      requestId,
-      timeBudget,
-      turnSeq: stateObj.turnSeq.slice(stateObj.ply),
-      occLo: masks.occLo, occHi: masks.occHi,
-      cmLo: masks.cmLo, cmHi: masks.cmHi,
-      typesP: gP.types, cntP: gP.cnt,
-      typesC: gC.types, cntC: gC.cnt
-    };
-    const baseDiff = stateObj.pScore - stateObj.cScore;
-    const wrap = (res) => {
-      res.value = baseDiff + res.value;
-      res.candidates = (res.candidates || []).map(c => ({
-        ...c,
-        value: baseDiff + (res.rootOwner === 'P' ? c.value : -c.value)
-      }));
-      cb(res);
-    };
+      function getCanonicalEmptyCells(outArr) {
+        let nOut = 0;
+        const nSym = getActiveSyms();
+        if (nSym === 1) {
+          for (let i = 0; i < C; i++) {
+            if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) outArr[nOut++] = i;
+          }
+          return nOut;
+        }
+        seenCell.fill(0);
+        for (let i = 0; i < C; i++) {
+          if (seenCell[i]) continue;
+          if (i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18)))) continue;
+          outArr[nOut++] = i;
+          for (let si = 0; si < nSym; si++) seenCell[SYM[symBuf[si]][i]] = 1;
+        }
+        return nOut;
+      }
 
-    if (worker) {
-      pendingCbs.set(requestId, wrap);
-      worker.postMessage(req);
-    } else {
-      const own = req.turnSeq[0];
-      const types = own === 'P' ? gP.types : gC.types;
-      const cands = [];
-      for (const card of types) {
-        for (let cell = 0; cell < CELLS; cell++) {
-          if ((masks.occLo & BIT_LO[cell]) || (masks.occHi & BIT_HI[cell])) continue;
-          const gain = CARD_RULES[card.rule].eval(cell, card, masks);
-          cands.push({ card, cell, gain, value: gain });
+      function hasAnySpatialRemaining(pMask, cMask) {
+        for (let i = 0; i < pHand.length; i++) {
+          if ((pMask & (1 << i)) && IS_SPATIAL[pHand[i].rid]) return true;
+        }
+        for (let i = 0; i < cHand.length; i++) {
+          if ((cMask & (1 << i)) && IS_SPATIAL[cHand[i].rid]) return true;
+        }
+        return false;
+      }
+
+      function hashState(ply, pMask, cMask) {
+        const a = (zA ^ Z_PLY_A[ply] ^ Z_PMASK_A[pMask & 255] ^ Z_CMASK_A[cMask & 255]) >>> 0;
+        const b = (zB ^ Z_PLY_B[ply] ^ Z_PMASK_B[pMask & 255] ^ Z_CMASK_B[cMask & 255]) >>> 0;
+        return [a, b];
+      }
+
+      // Pre-allocated per-ply move buffers (max 36*8 = 288 moves per ply)
+      const MAX_PLY = 38;
+      const cellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(C));
+      const mvCardBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(288));
+      const mvCellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(288));
+      const mvPtsBufs = Array.from({ length: MAX_PLY }, () => new Int16Array(288));
+      const mvOrdBufs = Array.from({ length: MAX_PLY }, () => new Int32Array(288));
+
+      const INF = 20000;
+
+      // Exact fast 1-ply leaf solver (no recursion needed!)
+      function evalLeaf(ply, pMask, cMask, outBest) {
+        const isP = turnSeq[ply] === 'P';
+        const hand = isP ? pHand : cHand;
+        const mask = isP ? pMask : cMask;
+        let best = -INF;
+        let bestMv = -1;
+        const triedSigs = [];
+        for (let ci = 0; ci < hand.length; ci++) {
+          if (!(mask & (1 << ci))) continue;
+          const card = hand[ci];
+          if (triedSigs.includes(card.sig)) continue;
+          triedSigs.push(card.sig);
+          const isSp = IS_SPATIAL[card.rid];
+          for (let cell = 0; cell < C; cell++) {
+            if (cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18)))) continue;
+            const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+            if (pts > best) {
+              best = pts;
+              bestMv = (ci << 6) | cell;
+            }
+            if (!isSp) break;
+          }
+        }
+        if (outBest) outBest.mv = bestMv;
+        return best === -INF ? 0 : best;
+      }
+
+      function negamax(ply, pMask, cMask, alpha, beta, depthRem) {
+        nodes++;
+        if ((nodes & 4095) === 0 && performance.now() - t0 > timeLimit) {
+          timedOut = true;
+          return 0;
+        }
+        if (ply >= totalPlies) return 0;
+
+        // Fast exact leaf
+        if (ply === totalPlies - 1) {
+          return evalLeaf(ply, pMask, cMask, null);
+        }
+
+        // Depth cap heuristic (only if iterative deepening isn't at full depth yet)
+        if (depthRem <= 0) {
+          return evalLeaf(ply, pMask, cMask, null);
+        }
+
+        const origAlpha = alpha;
+        const hA = (zA ^ Z_PLY_A[ply] ^ Z_PMASK_A[pMask & 255] ^ Z_CMASK_A[cMask & 255]) >>> 0;
+        const hB = (zB ^ Z_PLY_B[ply] ^ Z_PMASK_B[pMask & 255] ^ Z_CMASK_B[cMask & 255]) >>> 0;
+        const slot = (hA ^ hB) & TT_MASK;
+        let ttBestMv = -1;
+
+        if (ttFlag[slot] !== 0 && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttDepth[slot] >= depthRem) {
+          ttHits++;
+          const fl = ttFlag[slot];
+          const tv = ttVal[slot];
+          ttBestMv = ttMove[slot];
+          if (fl === 1) return tv;
+          if (fl === 2) { if (tv > alpha) alpha = tv; }
+          else if (fl === 3) { if (tv < beta) beta = tv; }
+          if (alpha >= beta) return tv;
+        } else if (ttFlag[slot] !== 0 && ttKeyA[slot] === hA && ttKeyB[slot] === hB) {
+          ttBestMv = ttMove[slot];
+        }
+
+        const isP = turnSeq[ply] === 'P';
+        const hand = isP ? pHand : cHand;
+        const mask = isP ? pMask : cMask;
+        const sameNext = (ply + 1 < totalPlies) && (turnSeq[ply + 1] === turnSeq[ply]);
+        const anySpatial = hasAnySpatialRemaining(pMask, cMask);
+
+        const cells = cellBufs[ply];
+        let nCells = 0;
+        if (!anySpatial) {
+          for (let i = 0; i < C; i++) {
+            if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) { cells[0] = i; nCells = 1; break; }
+          }
+        } else {
+          nCells = getCanonicalEmptyCells(cells);
+        }
+
+        const mvCard = mvCardBufs[ply];
+        const mvCell = mvCellBufs[ply];
+        const mvPts = mvPtsBufs[ply];
+        const mvOrd = mvOrdBufs[ply];
+        let nMoves = 0;
+        const triedSigs = [];
+
+        for (let ci = 0; ci < hand.length; ci++) {
+          if (!(mask & (1 << ci))) continue;
+          const card = hand[ci];
+          if (triedSigs.includes(card.sig)) continue;
+          triedSigs.push(card.sig);
+          for (let k = 0; k < nCells; k++) {
+            const cell = cells[k];
+            const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+            const mvCode = (ci << 6) | cell;
+            mvCard[nMoves] = ci;
+            mvCell[nMoves] = cell;
+            mvPts[nMoves] = pts;
+            // Move ordering: TT best move first, then immediate points + proximity to occupied tiles
+            let ord = pts * 16;
+            if (mvCode === ttBestMv) ord += 100000;
+            else if ((occLo & ADJ8_LO[cell]) || (occHi & ADJ8_HI[cell])) ord += 4;
+            mvOrd[nMoves] = ord;
+            nMoves++;
+          }
+        }
+
+        if (nMoves === 0) return 0;
+
+        // Selection-sort on the fly (pick highest ord next) for alpha-beta cutoffs
+        let bestVal = -INF;
+        let bestMv = -1;
+
+        for (let m = 0; m < nMoves; m++) {
+          // Find best remaining ordering index
+          let bestIdx = m;
+          let bestOrd = mvOrd[m];
+          for (let j = m + 1; j < nMoves; j++) {
+            if (mvOrd[j] > bestOrd) { bestOrd = mvOrd[j]; bestIdx = j; }
+          }
+          if (bestIdx !== m) {
+            let tmp;
+            tmp = mvCard[m]; mvCard[m] = mvCard[bestIdx]; mvCard[bestIdx] = tmp;
+            tmp = mvCell[m]; mvCell[m] = mvCell[bestIdx]; mvCell[bestIdx] = tmp;
+            tmp = mvPts[m]; mvPts[m] = mvPts[bestIdx]; mvPts[bestIdx] = tmp;
+            tmp = mvOrd[m]; mvOrd[m] = mvOrd[bestIdx]; mvOrd[bestIdx] = tmp;
+          }
+
+          const ci = mvCard[m];
+          const cell = mvCell[m];
+          const pts = mvPts[m];
+          const col = hand[ci].color;
+          const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+
+          // Make move
+          cmLo[col] |= bLo; cmHi[col] |= bHi;
+          occLo |= bLo; occHi |= bHi;
+          zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+
+          const nextPMask = isP ? (pMask & ~(1 << ci)) : pMask;
+          const nextCMask = isP ? cMask : (cMask & ~(1 << ci));
+
+          let val;
+          if (sameNext) {
+            val = pts + negamax(ply + 1, nextPMask, nextCMask, alpha - pts, beta - pts, depthRem - 1);
+          } else {
+            val = pts - negamax(ply + 1, nextPMask, nextCMask, -(beta - pts), -(alpha - pts), depthRem - 1);
+          }
+
+          // Unmake move
+          cmLo[col] &= ~bLo; cmHi[col] &= ~bHi;
+          occLo &= ~bLo; occHi &= ~bHi;
+          zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+
+          if (timedOut) return 0;
+
+          if (val > bestVal) {
+            bestVal = val;
+            bestMv = (ci << 6) | cell;
+          }
+          if (bestVal > alpha) alpha = bestVal;
+          if (alpha >= beta) break;
+        }
+
+        // Store in TT
+        let flag = 1;
+        if (bestVal <= origAlpha) flag = 3;
+        else if (bestVal >= beta) flag = 2;
+        ttKeyA[slot] = hA;
+        ttKeyB[slot] = hB;
+        ttVal[slot] = bestVal;
+        ttFlag[slot] = flag;
+        ttMove[slot] = bestMv;
+        ttDepth[slot] = depthRem;
+
+        return bestVal;
+      }
+
+      // Root search with Iterative Deepening up to full exact depth
+      const maxRemDepth = totalPlies - startPly;
+      const isRootP = turnSeq[startPly] === 'P';
+      const rootHand = isRootP ? pHand : cHand;
+      const rootMask = isRootP ? startPMask : startCMask;
+      const rootSameNext = (startPly + 1 < totalPlies) && (turnSeq[startPly + 1] === turnSeq[startPly]);
+      const rootAnySpatial = hasAnySpatialRemaining(startPMask, startCMask);
+
+      const rootCells = new Uint8Array(C);
+      let nRootCells = 0;
+      if (!rootAnySpatial) {
+        for (let i = 0; i < C; i++) {
+          if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) { rootCells[0] = i; nRootCells = 1; break; }
+        }
+      } else {
+        nRootCells = getCanonicalEmptyCells(rootCells);
+      }
+
+      const rootMoves = [];
+      const rootTriedSigs = [];
+      for (let ci = 0; ci < rootHand.length; ci++) {
+        if (!(rootMask & (1 << ci))) continue;
+        const card = rootHand[ci];
+        if (rootTriedSigs.includes(card.sig)) continue;
+        rootTriedSigs.push(card.sig);
+        for (let k = 0; k < nRootCells; k++) {
+          const cell = rootCells[k];
+          const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+          rootMoves.push({ cardIdx: ci, cell, pts, val: -INF, ord: pts * 16 + (((occLo & ADJ8_LO[cell]) || (occHi & ADJ8_HI[cell])) ? 4 : 0) });
         }
       }
-      cands.sort((a, b) => b.value - a.value);
-      const bv = cands[0] ? cands[0].value : 0;
-      wrap({ requestId, status: 'FALLBACK', value: own === 'P' ? bv : -bv, rootOwner: own, candidates: cands.slice(0, 10), pv: [], nodes: cands.length, ttHits: 0, elapsedMs: 1 });
+      rootMoves.sort((a, b) => b.ord - a.ord);
+
+      let completedDepth = 0;
+      let bestRootVal = -INF;
+      let bestRootMove = rootMoves[0] || null;
+      let lastCandidates = [];
+
+      // Start iterative deepening at min(2, maxRemDepth) up to maxRemDepth
+      const startDepth = maxRemDepth <= 2 ? maxRemDepth : 2;
+      for (let d = startDepth; d <= maxRemDepth; d++) {
+        timedOut = false;
+        let alpha = -INF;
+        let dBestVal = -INF;
+        let dBestMove = null;
+        const iterResults = [];
+        const wantAllCands = !!req.wantCandidates && d === maxRemDepth;
+
+        for (let m = 0; m < rootMoves.length; m++) {
+          const rm = rootMoves[m];
+          const ci = rm.cardIdx, cell = rm.cell, pts = rm.pts;
+          const col = rootHand[ci].color;
+          const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+
+          cmLo[col] |= bLo; cmHi[col] |= bHi;
+          occLo |= bLo; occHi |= bHi;
+          zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+
+          const nextPMask = isRootP ? (startPMask & ~(1 << ci)) : startPMask;
+          const nextCMask = isRootP ? startCMask : (startCMask & ~(1 << ci));
+
+          let val;
+          if (startPly + 1 >= totalPlies) {
+            val = pts;
+          } else if (d <= 1) {
+            val = pts;
+          } else {
+            // If we want exact values for top candidates at root, widen alpha slightly for top 10
+            const useAlpha = (wantAllCands && m < 10) ? -INF : alpha;
+            if (rootSameNext) {
+              val = pts + negamax(startPly + 1, nextPMask, nextCMask, useAlpha - pts, INF - pts, d - 1);
+            } else {
+              val = pts - negamax(startPly + 1, nextPMask, nextCMask, -(INF - pts), -(useAlpha - pts), d - 1);
+            }
+          }
+
+          cmLo[col] &= ~bLo; cmHi[col] &= ~bHi;
+          occLo &= ~bLo; occHi &= ~bHi;
+          zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+
+          if (timedOut) break;
+
+          iterResults.push({ cardIdx: ci, cell, pts, val });
+          if (val > dBestVal) {
+            dBestVal = val;
+            dBestMove = { cardIdx: ci, cell, pts, val };
+          }
+          if (val > alpha) alpha = val;
+        }
+
+        if (!timedOut) {
+          completedDepth = d;
+          bestRootVal = dBestVal;
+          bestRootMove = dBestMove;
+          // Reorder rootMoves for next iteration based on exact scores
+          iterResults.sort((a, b) => b.val - a.val || b.pts - a.pts);
+          lastCandidates = iterResults;
+          for (let i = 0; i < iterResults.length; i++) {
+            rootMoves[i] = { ...iterResults[i], ord: iterResults[i].val };
+          }
+        } else {
+          break;
+        }
+      }
+
+      // Extract complete Principal Variation (with warm-TT fallback search if any node missed TT)
+      const pv = [];
+      if (bestRootMove && (req.wantPV !== false)) {
+        const savedTimedOut = timedOut;
+        timedOut = false;
+        let curPly = startPly;
+        let curPMask = startPMask;
+        let curCMask = startCMask;
+        const applied = [];
+
+        while (curPly < totalPlies) {
+          const isP = turnSeq[curPly] === 'P';
+          const hand = isP ? pHand : cHand;
+          const mask = isP ? curPMask : curCMask;
+          let chosen = null;
+
+          if (curPly === startPly) {
+            chosen = { cardIdx: bestRootMove.cardIdx, cell: bestRootMove.cell };
+          } else if (curPly === totalPlies - 1) {
+            const out = { mv: -1 };
+            evalLeaf(curPly, curPMask, curCMask, out);
+            if (out.mv >= 0) chosen = { cardIdx: out.mv >> 6, cell: out.mv & 63 };
+          } else {
+            const hA = (zA ^ Z_PLY_A[curPly] ^ Z_PMASK_A[curPMask & 255] ^ Z_CMASK_A[curCMask & 255]) >>> 0;
+            const hB = (zB ^ Z_PLY_B[curPly] ^ Z_PMASK_B[curPMask & 255] ^ Z_CMASK_B[curCMask & 255]) >>> 0;
+            const slot = (hA ^ hB) & TT_MASK;
+            let mvCode = -1;
+            if (ttFlag[slot] === 1 && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttMove[slot] >= 0) {
+              mvCode = ttMove[slot];
+            } else {
+              // Warm-TT exact re-search at this PV node (fast because TT is populated)
+              const rem = Math.min(totalPlies - curPly, Math.max(1, completedDepth - (curPly - startPly)));
+              negamax(curPly, curPMask, curCMask, -INF, INF, rem);
+              if (ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttMove[slot] >= 0) {
+                mvCode = ttMove[slot];
+              }
+            }
+            if (mvCode >= 0) {
+              const ci = mvCode >> 6, cell = mvCode & 63;
+              const empty = !(cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18))));
+              if ((mask & (1 << ci)) && empty) chosen = { cardIdx: ci, cell };
+            }
+          }
+
+          if (!chosen) break;
+
+          const card = hand[chosen.cardIdx];
+          const pts = evalRule(card.rid, card.color, card.value, card.target, chosen.cell, cmLo, cmHi, occLo, occHi);
+          pv.push({
+            ply: curPly,
+            who: turnSeq[curPly],
+            cardIdx: chosen.cardIdx,
+            cell: chosen.cell,
+            pts
+          });
+
+          const col = card.color;
+          const bLo = BIT_LO[chosen.cell], bHi = BIT_HI[chosen.cell];
+          cmLo[col] |= bLo; cmHi[col] |= bHi;
+          occLo |= bLo; occHi |= bHi;
+          zA = (zA ^ Z_CELL_A[chosen.cell * 5 + col]) >>> 0;
+          zB = (zB ^ Z_CELL_B[chosen.cell * 5 + col]) >>> 0;
+          applied.push({ cell: chosen.cell, col });
+
+          if (isP) curPMask &= ~(1 << chosen.cardIdx);
+          else curCMask &= ~(1 << chosen.cardIdx);
+          curPly++;
+        }
+
+        // Unapply PV moves cleanly
+        for (let i = applied.length - 1; i >= 0; i--) {
+          const { cell, col } = applied[i];
+          cmLo[col] &= ~BIT_LO[cell]; cmHi[col] &= ~BIT_HI[cell];
+          occLo &= ~BIT_LO[cell]; occHi &= ~BIT_HI[cell];
+        }
+        timedOut = savedTimedOut;
+      }
+
+      const curDiffP = (req.pScore | 0) - (req.cScore | 0);
+      const valueForP = curDiffP + (isRootP ? bestRootVal : -bestRootVal);
+      const status = completedDepth >= maxRemDepth ? 'EXACT' : `DEPTH ${completedDepth}/${maxRemDepth}`;
+
+      return {
+        valueForP,
+        remainingForMover: bestRootVal,
+        bestMove: bestRootMove,
+        pv,
+        candidates: lastCandidates.slice(0, 12).map(c => ({
+          cardIdx: c.cardIdx,
+          cell: c.cell,
+          pts: c.pts,
+          finalDiffP: curDiffP + (isRootP ? c.val : -c.val)
+        })),
+        nodes,
+        ttHits,
+        elapsedMs: Math.round(performance.now() - t0),
+        status
+      };
     }
+
+    return { solve };
   }
 
-  function isLevelValid(lv) {
-    const needP = lv.turnSeq.filter(x => x === 'P').length;
-    const needC = lv.turnSeq.filter(x => x === 'C').length;
-    const empty = lv.starter.filter(x => x === -1).length;
-    return lv.pHand.length === needP && lv.cHand.length === needC && (needP + needC) > 0 && (needP + needC) <= empty;
+  // Instantiate inline Web Worker (with automatic sync fallback)
+  let solverWorker = null;
+  let syncSolver = null;
+  let workerReqId = 0;
+  const workerPending = new Map();
+
+  try {
+    const workerSrc = `
+      const core = (${createSolverCore.toString()})();
+      self.onmessage = (e) => {
+        const { id, payload } = e.data;
+        try {
+          const res = core.solve(payload);
+          self.postMessage({ id, ok: true, res });
+        } catch (err) {
+          self.postMessage({ id, ok: false, err: String(err && err.message || err) });
+        }
+      };
+    `;
+    const blob = new Blob([workerSrc], { type: 'application/javascript' });
+    solverWorker = new Worker(URL.createObjectURL(blob));
+    solverWorker.onmessage = (e) => {
+      const { id, ok, res, err } = e.data;
+      const p = workerPending.get(id);
+      if (!p) return;
+      workerPending.delete(id);
+      if (ok) p.resolve(res);
+      else p.reject(new Error(err));
+    };
+    solverWorker.onerror = () => {
+      solverWorker = null;
+    };
+  } catch (_) {
+    solverWorker = null;
   }
 
-  function solveLevelInitial(lv, cb, timeBudget = 3200) {
-    const temp = {
+  function solvePositionAsync(payload) {
+    if (solverWorker) {
+      return new Promise((resolve, reject) => {
+        const id = ++workerReqId;
+        workerPending.set(id, { resolve, reject });
+        solverWorker.postMessage({ id, payload });
+      });
+    }
+    if (!syncSolver) syncSolver = createSolverCore();
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(syncSolver.solve(payload)), 0);
+    });
+  }
+
+  function buildSolvePayloadFromGame(g, opts = {}) {
+    let pMask = 0, cMask = 0;
+    g.pUsed.forEach((u, i) => { if (!u) pMask |= (1 << i); });
+    g.cUsed.forEach((u, i) => { if (!u) cMask |= (1 << i); });
+    return {
+      board: g.board.slice(),
+      turnSeq: g.turnSeq.slice(),
+      ply: g.ply,
+      pHand: g.pHand,
+      cHand: g.cHand,
+      pMask,
+      cMask,
+      pScore: g.pScore,
+      cScore: g.cScore,
+      wantPV: opts.wantPV !== false,
+      wantCandidates: !!opts.wantCandidates,
+      timeLimitMs: opts.timeLimitMs || 3000
+    };
+  }
+
+  function buildSolvePayloadFromLevel(lv, opts = {}) {
+    return {
       board: lv.starter.slice(),
       turnSeq: lv.turnSeq.slice(),
-      ply: 0, pScore: 0, cScore: 0,
-      pHand: lv.pHand.map(c => ({ ...c, played: false })),
-      cHand: lv.cHand.map(c => ({ ...c, played: false }))
+      ply: 0,
+      pHand: lv.pHand,
+      cHand: lv.cHand,
+      pMask: (1 << lv.pHand.length) - 1,
+      cMask: (1 << lv.cHand.length) - 1,
+      pScore: 0,
+      cScore: 0,
+      wantPV: opts.wantPV !== false,
+      wantCandidates: !!opts.wantCandidates,
+      timeLimitMs: opts.timeLimitMs || 3500
     };
-    solvePosition(temp, (res) => {
-      solveCache[levelHash(lv)] = { status: res.status, value: res.value, elapsedMs: res.elapsedMs };
-      saveSolveCache();
-      cb(res);
-    }, timeBudget);
   }
 
   // =========================================================================
-  // 5. GAME STATE, AUTO-ADVANCE & CORE PLAY LOGIC
+  // 5. GAME FLOW, AUTO-ADVANCE & AUTO-RETRY
   // =========================================================================
-  let activeLevel = null;
-  let game = null;
-  let selectedCardIdx = null;
-  let hoveredCell = null;
-  let hintState = null;
-  let cpuPickingIdx = null;
-  let lastPop = null;
-  let cpuTimer = null;
-  let autoAdvanceTimer = null;
-
-  function clearTimers() {
-    clearTimeout(cpuTimer);
-    clearTimeout(autoAdvanceTimer);
-    cpuTimer = null;
-    autoAdvanceTimer = null;
-  }
-
   function loadLevelByIndex(idx) {
     if (!campaign.length) return;
     currentLevelIdx = Math.max(0, Math.min(campaign.length - 1, idx));
-    const lv = campaign[currentLevelIdx];
-    progress.currentId = lv.id;
+    progress.currentId = campaign[currentLevelIdx].id;
     saveProgress();
-    loadLevel(lv);
+    loadLevel(campaign[currentLevelIdx]);
   }
 
   function loadLevel(lv) {
     clearTimers();
     activeLevel = clone(lv);
-    const board = lv.starter.slice();
-    const meta = board.map(col =>
-      col >= 0
-        ? { color: col, owner: 'S', rule: 'blank', value: 0, targetColor: 0, pts: null }
-        : null
-    );
+    cpuThinking = false;
+    cpuPickingIdx = null;
+    selectedCardIdx = null;
+    hoverCell = null;
+    hintMove = null;
+    lastPlacedCell = null;
+    lastPlacedPts = null;
+
     game = {
-      board,
-      meta,
-      turnSeq: lv.turnSeq.slice(),
+      board: activeLevel.starter.slice(),
+      owners: activeLevel.starter.map(c => c >= 0 ? 'S' : null),
+      cellPts: Array(CELLS).fill(null),
+      turnSeq: activeLevel.turnSeq.slice(),
+      pHand: clone(activeLevel.pHand),
+      cHand: clone(activeLevel.cHand),
+      pUsed: activeLevel.pHand.map(() => false),
+      cUsed: activeLevel.cHand.map(() => false),
       ply: 0,
       pScore: 0,
       cScore: 0,
-      pHand: lv.pHand.map(c => ({ ...c, played: false })),
-      cHand: lv.cHand.map(c => ({ ...c, played: false })),
       history: []
     };
-    selectedCardIdx = null;
-    hoveredCell = null;
-    hintState = null;
-    cpuPickingIdx = null;
-    lastPop = null;
+
+    // Auto-select first available player card if it's player's turn
+    if (game.turnSeq[0] === 'P' && game.pHand.length > 0) {
+      selectedCardIdx = 0;
+    }
+
     renderAll();
     maybeRunCPU();
   }
@@ -2552,111 +2841,154 @@
   function snapshot() {
     return {
       board: game.board.slice(),
-      meta: clone(game.meta),
-      turnSeq: game.turnSeq.slice(),
+      owners: game.owners.slice(),
+      cellPts: game.cellPts.slice(),
+      pUsed: game.pUsed.slice(),
+      cUsed: game.cUsed.slice(),
       ply: game.ply,
       pScore: game.pScore,
-      cScore: game.cScore,
-      pHand: clone(game.pHand),
-      cHand: clone(game.cHand)
+      cScore: game.cScore
     };
   }
 
-  function applyMove(owner, cardIdx, cell) {
-    if (game.ply >= game.turnSeq.length) return;
-    if (game.turnSeq[game.ply] !== owner) return;
-    if (game.board[cell] !== -1) return;
+  function applyMove(who, cardIdx, cell, recordSnap = true) {
+    if (!game || game.ply >= game.turnSeq.length) return;
+    if (game.turnSeq[game.ply] !== who) return;
+    const hand = who === 'P' ? game.pHand : game.cHand;
+    const used = who === 'P' ? game.pUsed : game.cUsed;
+    if (!hand[cardIdx] || used[cardIdx] || game.board[cell] !== -1) return;
 
-    const hand = owner === 'P' ? game.pHand : game.cHand;
+    if (recordSnap) game.history.push(snapshot());
+
     const card = hand[cardIdx];
-    if (!card || card.played) return;
-
-    if (owner === 'P') {
-      game.history.push(snapshot());
-    }
-
-    const masks = boardMasks(game.board);
-    const pts = CARD_RULES[card.rule].eval(cell, card, masks);
-
-    card.played = true;
+    const pts = evalCardOnBoard(cell, card, game.board);
     game.board[cell] = card.color;
-    game.meta[cell] = {
-      color: card.color,
-      owner,
-      rule: card.rule,
-      value: card.value,
-      targetColor: card.targetColor,
-      pts
-    };
-
-    if (owner === 'P') game.pScore += pts;
+    game.owners[cell] = who;
+    game.cellPts[cell] = pts;
+    used[cardIdx] = true;
+    if (who === 'P') game.pScore += pts;
     else game.cScore += pts;
-
     game.ply++;
-    selectedCardIdx = null;
-    hoveredCell = null;
-    hintState = null;
-    cpuPickingIdx = null;
-    lastPop = { cell, pts };
+
+    lastPlacedCell = cell;
+    lastPlacedPts = pts;
+    hintMove = null;
+    hoverCell = null;
+
+    // Auto-select next available player card if still player's turn
+    if (game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P') {
+      selectedCardIdx = game.pUsed.findIndex(u => !u);
+      if (selectedCardIdx === -1) selectedCardIdx = null;
+    } else {
+      selectedCardIdx = null;
+    }
 
     renderAll();
-    setTimeout(() => {
-      if (lastPop && lastPop.cell === cell) lastPop = null;
-    }, 850);
-
-    if (game.ply >= game.turnSeq.length) {
-      handleLevelFinished();
-    } else {
-      maybeRunCPU();
-    }
+    handlePostMove();
   }
 
-  function handleLevelFinished() {
-    const won = game.pScore > game.cScore; // Strict win required — draw is NOT sufficient
-    if (won) {
-      if (!progress.completedIds.includes(activeLevel.id)) {
-        progress.completedIds.push(activeLevel.id);
-        saveProgress();
+  function handlePostMove() {
+    if (!game) return;
+    if (game.ply >= game.turnSeq.length) {
+      const diff = game.pScore - game.cScore;
+      if (diff > 0) {
+        // Strict Win -> mark complete & auto-advance
+        if (activeLevel && !progress.completedIds.includes(activeLevel.id)) {
+          progress.completedIds.push(activeLevel.id);
+          saveProgress();
+        }
+        renderOutcome();
+        if (currentLevelIdx + 1 < campaign.length) {
+          const nextIdx = currentLevelIdx + 1;
+          autoAdvanceTimer = setTimeout(() => {
+            autoAdvanceTimer = null;
+            if (!document.querySelector('.modal-backdrop.open')) {
+              loadLevelByIndex(nextIdx);
+            }
+          }, 1350);
+        }
+      } else {
+        // Draw or Loss -> auto-retry after 1.6s
+        renderOutcome();
+        autoRetryTimer = setTimeout(() => {
+          autoRetryTimer = null;
+          if (!document.querySelector('.modal-backdrop.open') && activeLevel) {
+            loadLevel(activeLevel);
+          }
+        }, 1600);
       }
-      const hasNext = currentLevelIdx + 1 < campaign.length;
-      if (hasNext) {
-        const nextIdx = currentLevelIdx + 1;
-        autoAdvanceTimer = setTimeout(() => {
-          loadLevelByIndex(nextIdx);
-        }, 1350);
-      }
-    } else {
-      // Auto-retry on draw or loss after a brief pause so the final score is visible
-      autoAdvanceTimer = setTimeout(() => {
-        loadLevel(activeLevel);
-      }, 1600);
+      return;
     }
-    renderOutcome();
+    maybeRunCPU();
+  }
+
+  function doUndo() {
+    if (!game || !game.history.length) return;
+    clearTimers();
+    cpuThinking = false;
+    cpuPickingIdx = null;
+    hintMove = null;
+    lastPlacedCell = null;
+    lastPlacedPts = null;
+
+    // Pop back to the most recent snapshot where it was the Player's turn
+    let snap = game.history.pop();
+    while (snap && game.turnSeq[snap.ply] !== 'P' && game.history.length > 0) {
+      snap = game.history.pop();
+    }
+    if (!snap) return;
+
+    game.board = snap.board;
+    game.owners = snap.owners;
+    game.cellPts = snap.cellPts;
+    game.pUsed = snap.pUsed;
+    game.cUsed = snap.cUsed;
+    game.ply = snap.ply;
+    game.pScore = snap.pScore;
+    game.cScore = snap.cScore;
+
+    if (game.turnSeq[game.ply] === 'P') {
+      selectedCardIdx = game.pUsed.findIndex(u => !u);
+      if (selectedCardIdx === -1) selectedCardIdx = null;
+    } else {
+      selectedCardIdx = null;
+    }
+
+    renderAll();
+    maybeRunCPU();
   }
 
   function maybeRunCPU() {
-    clearTimeout(cpuTimer);
-    if (game.ply >= game.turnSeq.length) return;
-    if (game.turnSeq[game.ply] !== 'C') return;
+    if (!game || game.ply >= game.turnSeq.length) return;
+    if (game.turnSeq[game.ply] !== 'C' || cpuThinking) return;
 
+    cpuThinking = true;
     const expectedPly = game.ply;
-    solvePosition(game, (res) => {
-      if (game.ply !== expectedPly || game.turnSeq[game.ply] !== 'C') return;
-      if (!res.candidates || !res.candidates.length) return;
+    const expectedLevelId = activeLevel.id;
+    const payload = buildSolvePayloadFromGame(game, { wantPV: false, wantCandidates: false, timeLimitMs: 2500 });
 
-      const best = res.candidates[0];
-      let idx = game.cHand.findIndex(c => !c.played && cardSig(c) === cardSig(best.card));
-      if (idx === -1) idx = game.cHand.findIndex(c => !c.played);
-      if (idx === -1) return;
-
-      cpuPickingIdx = idx;
+    solvePositionAsync(payload).then(res => {
+      if (!game || activeLevel.id !== expectedLevelId || game.ply !== expectedPly) {
+        cpuThinking = false;
+        return;
+      }
+      const mv = res.bestMove;
+      if (!mv) {
+        cpuThinking = false;
+        return;
+      }
+      cpuPickingIdx = mv.cardIdx;
       renderHands();
 
       cpuTimer = setTimeout(() => {
-        if (game.ply === expectedPly && game.turnSeq[game.ply] === 'C') {
-          applyMove('C', idx, best.cell);
-        }
-      }, 380);
+        cpuTimer = null;
+        cpuThinking = false;
+        cpuPickingIdx = null;
+        if (!game || activeLevel.id !== expectedLevelId || game.ply !== expectedPly) return;
+        applyMove('C', mv.cardIdx, mv.cell, true);
+      }, 360);
+    }).catch(() => {
+      cpuThinking = false;
     });
   }
 
@@ -2665,14 +2997,15 @@
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.classList.add('show');
-    clearTimeout(toastTimer);
+    if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
   }
 
   // =========================================================================
-  // 6. MINIMAL UI RENDERING
+  // 6. UI RENDERING (ARENA, HANDS, SEQUENCE BAR, 6x6 BOARD, OUTCOME)
   // =========================================================================
   function renderAll() {
+    if (!game) return;
     renderTopbar();
     renderSequence();
     renderHands();
@@ -2681,82 +3014,80 @@
   }
 
   function renderTopbar() {
+    if (!game) return;
     document.getElementById('levelPill').textContent = `${currentLevelIdx + 1} / ${campaign.length}`;
     document.getElementById('levelNameLbl').textContent = activeLevel ? activeLevel.name : '';
     document.getElementById('pScoreEl').textContent = game.pScore;
     document.getElementById('cScoreEl').textContent = game.cScore;
-
-    const isOver = game.ply >= game.turnSeq.length;
-    const owner = isOver ? null : game.turnSeq[game.ply];
-
-    document.getElementById('btnUndo').disabled = game.history.length === 0;
-    document.getElementById('btnHint').disabled = isOver || owner !== 'P';
+    document.getElementById('btnUndo').disabled = game.history.length === 0 || cpuThinking;
   }
 
   function renderSequence() {
+    if (!game) return;
     const bar = document.getElementById('seqBar');
     bar.innerHTML = '';
-    game.turnSeq.forEach((who, i) => {
+    game.turnSeq.forEach((who, idx) => {
       const sq = document.createElement('div');
-      let cls = 'seq-sq ' + (who === 'P' ? 'p' : 'c');
-      if (i < game.ply) cls += ' done';
-      else if (i === game.ply) cls += ' current';
-      sq.className = cls;
+      sq.className = 'seq-sq ' + (who === 'P' ? 'p' : 'c');
+      if (idx < game.ply) sq.classList.add('done');
+      else if (idx === game.ply) sq.classList.add('current');
+      sq.title = `Move ${idx + 1}: ${who === 'P' ? 'You' : 'CPU'}`;
       bar.appendChild(sq);
     });
   }
 
+  function renderCardHTML(card, played) {
+    const col = COLORS[card.color] || COLORS[0];
+    const r = CARD_RULES[card.rule] || CARD_RULES.blank;
+    return `
+      <div class="card-top">
+        <span class="card-color-lbl">${col.upper}</span>
+        <span class="card-badge">${played ? 'PLAYED' : r.badge(card)}</span>
+      </div>
+      <div class="card-text">${r.text(card)}</div>
+    `;
+  }
+
   function renderHands() {
     if (!game) return;
-    const isPlayerTurn = game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P';
-
     const pGrid = document.getElementById('pCardsGrid');
+    const cGrid = document.getElementById('cCardsGrid');
     pGrid.innerHTML = '';
+    cGrid.innerHTML = '';
+
+    const isPlayerTurn = game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P' && !cpuThinking;
+
     game.pHand.forEach((card, i) => {
-      const r = CARD_RULES[card.rule];
+      const played = game.pUsed[i];
       const btn = document.createElement('button');
-      let cls = `play-card c-${card.color}`;
-      if (card.played) cls += ' played';
-      else if (isPlayerTurn) cls += ' clickable';
-      if (!card.played && selectedCardIdx === i) cls += ' selected';
-      if (!card.played && hintState && hintState.cardIdx === i) cls += ' hint-ring';
-      btn.className = cls;
-      btn.disabled = card.played || !isPlayerTurn;
-      btn.innerHTML = `
-        <div class="card-top">
-          <span class="card-color-lbl">${COLORS[card.color].upper}</span>
-          <span class="card-badge">${r.badge(card)}</span>
-        </div>
-        <div class="card-text">${r.text(card)}</div>
-      `;
-      if (!card.played && isPlayerTurn) {
+      btn.type = 'button';
+      btn.className = `play-card c-${card.color}`;
+      if (played) {
+        btn.classList.add('played');
+        btn.disabled = true;
+      } else if (isPlayerTurn) {
+        btn.classList.add('clickable');
+        if (selectedCardIdx === i) btn.classList.add('selected');
         btn.onclick = () => {
-          selectedCardIdx = selectedCardIdx === i ? null : i;
-          hoveredCell = null;
-          lastPop = null;
+          selectedCardIdx = (selectedCardIdx === i) ? null : i;
           renderHands();
           renderBoard();
         };
       }
+      if (isDevMode && hintMove && hintMove.who === 'P' && hintMove.cardIdx === i && !played) {
+        btn.classList.add('hint-ring');
+      }
+      btn.innerHTML = renderCardHTML(card, played);
       pGrid.appendChild(btn);
     });
 
-    const cGrid = document.getElementById('cCardsGrid');
-    cGrid.innerHTML = '';
     game.cHand.forEach((card, i) => {
-      const r = CARD_RULES[card.rule];
+      const played = game.cUsed[i];
       const div = document.createElement('div');
-      let cls = `play-card c-${card.color}`;
-      if (card.played) cls += ' played';
-      if (!card.played && cpuPickingIdx === i) cls += ' cpu-picking';
-      div.className = cls;
-      div.innerHTML = `
-        <div class="card-top">
-          <span class="card-color-lbl">${COLORS[card.color].upper}</span>
-          <span class="card-badge">${r.badge(card)}</span>
-        </div>
-        <div class="card-text">${r.text(card)}</div>
-      `;
+      div.className = `play-card c-${card.color}`;
+      if (played) div.classList.add('played');
+      if (cpuPickingIdx === i && !played) div.classList.add('cpu-picking');
+      div.innerHTML = renderCardHTML(card, played);
       cGrid.appendChild(div);
     });
   }
@@ -2766,203 +3097,266 @@
     const grid = document.getElementById('boardGrid');
     grid.innerHTML = '';
 
-    const isOver = game.ply >= game.turnSeq.length;
-    const isPlayerTurn = !isOver && game.turnSeq[game.ply] === 'P';
-    const selCard = (isPlayerTurn && selectedCardIdx !== null && game.pHand[selectedCardIdx] && !game.pHand[selectedCardIdx].played)
+    const isPlayerTurn = game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P' && !cpuThinking;
+    const selCard = (isPlayerTurn && selectedCardIdx !== null && !game.pUsed[selectedCardIdx])
       ? game.pHand[selectedCardIdx]
       : null;
 
-    const masks = boardMasks(game.board);
-
     for (let i = 0; i < CELLS; i++) {
-      const cellEl = document.createElement('div');
-      if (game.board[i] >= 0) {
-        const m = game.meta[i];
-        const isPop = lastPop && lastPop.cell === i;
-        cellEl.className = `cell filled c-${m.color}` + (isPop ? ' pop-in' : '');
-        const ownerCls = m.owner === 'P' ? 'p' : (m.owner === 'C' ? 'c' : 's');
-        const ptsBadge = m.pts === null
-          ? ''
-          : `<span class="cell-pts-badge">${m.pts >= 0 ? '+' : ''}${m.pts}</span>`;
-        cellEl.innerHTML = `
+      const col = game.board[i];
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+
+      if (col >= 0) {
+        cell.classList.add('filled', `c-${col}`);
+        if (i === lastPlacedCell) cell.classList.add('pop-in');
+
+        const owner = game.owners[i];
+        const dotCls = owner === 'P' ? 'p' : (owner === 'C' ? 'c' : 's');
+        const pts = game.cellPts[i];
+        const ptsHtml = pts !== null ? `<span class="cell-pts-badge">${fmtSigned(pts)}</span>` : '';
+        cell.innerHTML = `
           <div class="cell-top-row">
-            ${m.owner === 'S' ? '<span></span>' : `<span class="owner-dot ${ownerCls}"></span>`}
-            ${ptsBadge}
+            <span class="owner-dot ${dotCls}"></span>
+            ${ptsHtml}
           </div>
           <span class="cell-coord">${COORDS[i]}</span>
-          ${isPop ? `<div class="float-pop">${lastPop.pts >= 0 ? '+' : ''}${lastPop.pts}</div>` : ''}
         `;
+        if (i === lastPlacedCell && lastPlacedPts !== null) {
+          const pop = document.createElement('div');
+          pop.className = 'float-pop';
+          pop.textContent = fmtSigned(lastPlacedPts);
+          cell.appendChild(pop);
+        }
       } else {
-        let cls = 'cell empty';
-        if (selCard) cls += ' playable';
-        if (hintState && hintState.cell === i) cls += ' hint-ring';
-
+        cell.classList.add('empty');
         let previewHtml = '';
-        if (selCard && hoveredCell === i) {
-          cls += ` preview c-${selCard.color}`;
-          const pts = CARD_RULES[selCard.rule].eval(i, selCard, masks);
-          previewHtml = `<div class="preview-pts">${pts >= 0 ? '+' : ''}${pts}</div>`;
-        }
-
-        cellEl.className = cls;
-        cellEl.innerHTML = `${previewHtml}<span class="cell-coord">${COORDS[i]}</span>`;
-
         if (selCard) {
-          cellEl.onmouseenter = () => {
-            lastPop = null;
-            if (hoveredCell !== i) { hoveredCell = i; renderBoard(); }
+          cell.classList.add('playable');
+          if (hoverCell === i) {
+            const pPts = evalCardOnBoard(i, selCard, game.board);
+            cell.classList.add('preview', `c-${selCard.color}`);
+            previewHtml = `<div class="preview-pts">${fmtSigned(pPts)}</div>`;
+          }
+          cell.onmouseenter = () => {
+            if (hoverCell !== i) { hoverCell = i; renderBoard(); }
           };
-          cellEl.onmouseleave = () => {
-            if (hoveredCell === i) { hoveredCell = null; renderBoard(); }
+          cell.onmouseleave = () => {
+            if (hoverCell === i) { hoverCell = null; renderBoard(); }
           };
-          cellEl.onclick = () => applyMove('P', selectedCardIdx, i);
+          cell.onclick = () => {
+            applyMove('P', selectedCardIdx, i, true);
+          };
         }
+        if (isDevMode && hintMove && hintMove.cell === i) {
+          cell.classList.add('hint-ring');
+        }
+        cell.innerHTML = `${previewHtml}<span class="cell-coord">${COORDS[i]}</span>`;
       }
-      grid.appendChild(cellEl);
+
+      grid.appendChild(cell);
     }
+
+    // Only animate pop-in once per placement
+    lastPlacedCell = null;
+    lastPlacedPts = null;
   }
 
   function renderOutcome() {
     const strip = document.getElementById('outcomeStrip');
-    if (game.ply < game.turnSeq.length) {
-      strip.innerHTML = '';
-      return;
-    }
+    strip.innerHTML = '';
+    if (!game || game.ply < game.turnSeq.length) return;
 
     const diff = game.pScore - game.cScore;
+    const isLast = currentLevelIdx + 1 >= campaign.length;
+    const card = document.createElement('div');
+
     if (diff > 0) {
-      const hasNext = currentLevelIdx + 1 < campaign.length;
-      if (hasNext) {
-        strip.innerHTML = `
-          <div class="outcome-card win">
-            <div>
-              <span class="outcome-text">LEVEL CLEARED (+${diff})</span>
-              <span class="outcome-sub">Next level…</span>
-            </div>
-            <div class="outcome-actions">
-              <button class="btn btn-primary" id="outNextBtn">Next →</button>
-            </div>
-            <div class="advance-bar"></div>
+      card.className = 'outcome-card win';
+      if (isLast) {
+        card.innerHTML = `
+          <div>
+            <span class="outcome-text">Campaign Complete! (+${diff})</span>
+            <span class="outcome-sub">All ${campaign.length} levels beaten</span>
+          </div>
+          <div class="outcome-actions">
+            <button class="btn btn-primary" id="outReplayAll">Play Again</button>
           </div>
         `;
-        document.getElementById('outNextBtn').onclick = () => loadLevelByIndex(currentLevelIdx + 1);
+        strip.appendChild(card);
+        document.getElementById('outReplayAll').onclick = () => loadLevelByIndex(0);
       } else {
-        strip.innerHTML = `
-          <div class="outcome-card win">
-            <div>
-              <span class="outcome-text">ALL ${campaign.length} LEVELS CLEARED</span>
-              <span class="outcome-sub">Final +${diff}</span>
-            </div>
-            <div class="outcome-actions">
-              <button class="btn btn-primary" id="outReplayAll">Play Again</button>
-            </div>
+        card.innerHTML = `
+          <div>
+            <span class="outcome-text">Victory (+${diff})</span>
+            <span class="outcome-sub">Advancing to Level ${currentLevelIdx + 2}…</span>
           </div>
+          <div class="outcome-actions">
+            <button class="btn btn-primary" id="outNextNow">Next →</button>
+          </div>
+          <div class="advance-bar"></div>
         `;
-        document.getElementById('outReplayAll').onclick = () => {
-          progress.completedIds = [];
-          saveProgress();
-          loadLevelByIndex(0);
+        strip.appendChild(card);
+        document.getElementById('outNextNow').onclick = () => {
+          clearTimers();
+          loadLevelByIndex(currentLevelIdx + 1);
         };
       }
     } else if (diff === 0) {
-      strip.innerHTML = `
-        <div class="outcome-card draw">
-          <div>
-            <span class="outcome-text">DRAW (${game.pScore} : ${game.cScore})</span>
-            <span class="outcome-sub">Win required · Retrying…</span>
-          </div>
-          <div class="outcome-actions">
-            <button class="btn" id="outUndoBtn">Undo</button>
-            <button class="btn btn-primary" id="outRetryBtn">Retry</button>
-          </div>
-          <div class="advance-bar"></div>
+      card.className = 'outcome-card draw';
+      card.innerHTML = `
+        <div>
+          <span class="outcome-text">Draw (0)</span>
+          <span class="outcome-sub">Win required — retrying…</span>
         </div>
+        <div class="outcome-actions">
+          <button class="btn" id="outUndo">Undo</button>
+          <button class="btn btn-primary" id="outRetry">Retry</button>
+        </div>
+        <div class="advance-bar"></div>
       `;
-      document.getElementById('outUndoBtn').onclick = doUndo;
-      document.getElementById('outRetryBtn').onclick = () => loadLevel(activeLevel);
+      strip.appendChild(card);
+      document.getElementById('outUndo').onclick = () => doUndo();
+      document.getElementById('outRetry').onclick = () => loadLevel(activeLevel);
     } else {
-      strip.innerHTML = `
-        <div class="outcome-card loss">
-          <div>
-            <span class="outcome-text">CPU WINS (${game.pScore} : ${game.cScore})</span>
-            <span class="outcome-sub">Retrying…</span>
-          </div>
-          <div class="outcome-actions">
-            <button class="btn" id="outUndoBtn">Undo</button>
-            <button class="btn btn-primary" id="outRetryBtn">Retry</button>
-          </div>
-          <div class="advance-bar"></div>
+      card.className = 'outcome-card loss';
+      card.innerHTML = `
+        <div>
+          <span class="outcome-text">CPU Wins (${diff})</span>
+          <span class="outcome-sub">Retrying…</span>
         </div>
+        <div class="outcome-actions">
+          <button class="btn" id="outUndo">Undo</button>
+          <button class="btn btn-primary" id="outRetry">Retry</button>
+        </div>
+        <div class="advance-bar"></div>
       `;
-      document.getElementById('outUndoBtn').onclick = doUndo;
-      document.getElementById('outRetryBtn').onclick = () => loadLevel(activeLevel);
+      strip.appendChild(card);
+      document.getElementById('outUndo').onclick = () => doUndo();
+      document.getElementById('outRetry').onclick = () => loadLevel(activeLevel);
     }
   }
 
-  function doUndo() {
-    if (!game.history.length) return;
-    clearTimers();
-    const prev = game.history.pop();
-    Object.assign(game, prev);
-    selectedCardIdx = null;
-    hoveredCell = null;
-    hintState = null;
-    cpuPickingIdx = null;
-    renderAll();
+  // =========================================================================
+  // 7. DEV: ENGINE INSPECTOR & HINT
+  // =========================================================================
+  async function runHint() {
+    if (!game || game.ply >= game.turnSeq.length || game.turnSeq[game.ply] !== 'P' || cpuThinking) return;
+    toast('Solving optimal move…');
+    const res = await solvePositionAsync(buildSolvePayloadFromGame(game, { wantPV: false, timeLimitMs: 3000 }));
+    if (res.bestMove) {
+      hintMove = { who: 'P', cardIdx: res.bestMove.cardIdx, cell: res.bestMove.cell };
+      selectedCardIdx = res.bestMove.cardIdx;
+      renderHands();
+      renderBoard();
+      const card = game.pHand[res.bestMove.cardIdx];
+      toast(`Optimal: ${COLORS[card.color].name} (${CARD_RULES[card.rule].short(card)}) → ${COORDS[res.bestMove.cell]} (Final ${fmtSigned(res.valueForP)})`);
+    }
+  }
+
+  async function runEngineInspector() {
+    if (!game) return;
+    document.getElementById('eStatus').textContent = 'SOLVING…';
+    document.getElementById('eVal').textContent = '…';
+    document.getElementById('ePV').innerHTML = '';
+    document.getElementById('eCands').innerHTML = '';
+
+    const res = await solvePositionAsync(buildSolvePayloadFromGame(game, {
+      wantPV: true,
+      wantCandidates: true,
+      timeLimitMs: 4000
+    }));
+
+    const valEl = document.getElementById('eVal');
+    valEl.textContent = fmtSigned(res.valueForP);
+    valEl.style.color = res.valueForP > 0 ? 'var(--good)' : (res.valueForP === 0 ? 'var(--gold)' : 'var(--bad)');
+    document.getElementById('eStatus').textContent = res.status;
+    document.getElementById('eNodes').textContent = res.nodes.toLocaleString();
+    document.getElementById('eTT').textContent = res.ttHits.toLocaleString();
+    document.getElementById('eTime').textContent = `${res.elapsedMs} ms`;
+
+    const pvEl = document.getElementById('ePV');
+    pvEl.innerHTML = '';
+    if (!res.pv.length) {
+      pvEl.innerHTML = '<span style="font-size:12px;color:var(--text-muted);">Game complete.</span>';
+    } else {
+      res.pv.forEach((step, idx) => {
+        const hand = step.who === 'P' ? game.pHand : game.cHand;
+        const card = hand[step.cardIdx];
+        const chip = document.createElement('span');
+        chip.className = `pv-chip ${step.who === 'P' ? 'p' : 'c'}`;
+        chip.textContent = `${idx + 1}. ${step.who === 'P' ? 'YOU' : 'CPU'} ${COLORS[card.color].code}:${CARD_RULES[card.rule].short(card)} @ ${COORDS[step.cell]} (${fmtSigned(step.pts)})`;
+        pvEl.appendChild(chip);
+      });
+    }
+
+    const tbody = document.getElementById('eCands');
+    tbody.innerHTML = '';
+    const isP = game.ply < game.turnSeq.length && game.turnSeq[game.ply] === 'P';
+    const hand = isP ? game.pHand : game.cHand;
+    res.candidates.forEach((c, idx) => {
+      const card = hand[c.cardIdx];
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${idx + 1}</td>
+        <td><span style="color:${COLORS[card.color].hex};font-weight:700;">${COLORS[card.color].name}</span> ${CARD_RULES[card.rule].short(card)}</td>
+        <td>${COORDS[c.cell]}</td>
+        <td>${fmtSigned(c.pts)}</td>
+        <td style="font-weight:800;color:${c.finalDiffP > 0 ? 'var(--good)' : (c.finalDiffP === 0 ? 'var(--gold)' : 'var(--bad)')}">${fmtSigned(c.finalDiffP)}</td>
+      `;
+      tbody.appendChild(tr);
+    });
   }
 
   // =========================================================================
-  // 7. DEV: CAMPAIGN PROGRESSION MANAGER
+  // 8. DEV: CAMPAIGN PROGRESSION MANAGER
   // =========================================================================
-  let verifyingAll = false;
-
   function renderProgressionModal() {
     const list = document.getElementById('progList');
     list.innerHTML = '';
-
     let verifiedWin = 0, verifiedFail = 0;
+
     campaign.forEach((lv, idx) => {
-      const cached = solveCache[levelHash(lv)];
-      if (cached) {
-        if (cached.value > 0) verifiedWin++;
-        else verifiedFail++;
+      const hash = levelHash(lv);
+      const cached = solveCache[hash];
+      let badgeCls = '';
+      let badgeTxt = 'Unverified';
+      if (cached && typeof cached.val === 'number') {
+        if (cached.val > 0) {
+          badgeCls = 'ok';
+          badgeTxt = `WIN +${cached.val}`;
+          verifiedWin++;
+        } else if (cached.val === 0) {
+          badgeCls = 'draw';
+          badgeTxt = 'DRAW 0';
+          verifiedFail++;
+        } else {
+          badgeCls = 'bad';
+          badgeTxt = `LOSS ${cached.val}`;
+          verifiedFail++;
+        }
       }
 
+      const cleared = progress.completedIds.includes(lv.id);
       const row = document.createElement('div');
       row.className = 'prog-row' + (idx === currentLevelIdx ? ' current' : '');
 
-      const seqHtml = lv.turnSeq.map(w => `<span class="prog-dot ${w === 'P' ? 'p' : 'c'}"></span>`).join('');
-      const valid = isLevelValid(lv);
-
-      let badgeHtml = `<span class="prog-badge">Unverified</span>`;
-      if (!valid) {
-        badgeHtml = `<span class="prog-badge bad">Invalid</span>`;
-      } else if (cached) {
-        if (cached.value > 0) badgeHtml = `<span class="prog-badge ok">WIN +${cached.value}</span>`;
-        else if (cached.value === 0) badgeHtml = `<span class="prog-badge draw">DRAW 0 (Fail)</span>`;
-        else badgeHtml = `<span class="prog-badge bad">LOSS ${cached.value}</span>`;
-      }
-
-      const clearedMark = progress.completedIds.includes(lv.id)
-        ? `<span style="color:var(--good);font-size:11px;" title="Cleared in play">✓</span>`
-        : '';
-
+      const seqDots = lv.turnSeq.map(ch => `<span class="prog-dot ${ch === 'P' ? 'p' : 'c'}"></span>`).join('');
       row.innerHTML = `
         <div class="prog-num">#${idx + 1}</div>
         <div class="prog-info">
-          <div class="prog-name">${lv.name} ${clearedMark}</div>
-          <div class="prog-id">${lv.id} · ${lv.pHand.length}v${lv.cHand.length} · ${lv.starter.filter(x => x >= 0).length} starter</div>
+          <div class="prog-name">${lv.name} ${cleared ? '<span style="color:var(--good);font-size:11px;">✓</span>' : ''}</div>
+          <div class="prog-id">${lv.id} · ${lv.pHand.length}P / ${lv.cHand.length}C</div>
         </div>
-        <div class="prog-seq-mini" title="${lv.turnSeq.join('')}">${seqHtml}</div>
-        <div>${badgeHtml}</div>
+        <div class="prog-seq-mini" title="${lv.turnSeq.join('')}">${seqDots}</div>
+        <span class="prog-badge ${badgeCls}">${badgeTxt}</span>
         <div class="prog-acts">
-          <button class="btn" data-act="play" title="Play Level">Play</button>
-          <button class="btn" data-act="edit" title="Edit in Builder">Edit</button>
-          <button class="btn" data-act="verify" title="Verify Solvability">✓?</button>
-          <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''} title="Move Up">↑</button>
-          <button class="btn" data-act="down" ${idx === campaign.length - 1 ? 'disabled' : ''} title="Move Down">↓</button>
-          <button class="btn" data-act="dup" title="Duplicate">⧉</button>
-          <button class="btn" data-act="del" ${campaign.length <= 1 ? 'disabled' : ''} title="Delete">×</button>
+          <button class="btn" data-act="play">Play</button>
+          <button class="btn" data-act="edit">Edit</button>
+          <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn" data-act="down" ${idx === campaign.length - 1 ? 'disabled' : ''}>↓</button>
+          <button class="btn" data-act="dup">Dup</button>
+          <button class="btn" data-act="del" ${campaign.length <= 1 ? 'disabled' : ''} style="color:var(--bad);">×</button>
         </div>
       `;
 
@@ -2974,48 +3368,32 @@
         document.getElementById('progModal').classList.remove('open');
         openBuilderForIndex(idx);
       };
-      row.querySelector('[data-act="verify"]').onclick = () => {
-        if (!isLevelValid(lv)) { toast('Level has move/card mismatch'); return; }
-        toast(`Solving Level #${idx + 1}…`);
-        solveLevelInitial(lv, () => { renderProgressionModal(); });
-      };
       row.querySelector('[data-act="up"]').onclick = () => {
         if (idx === 0) return;
-        const [item] = campaign.splice(idx, 1);
-        campaign.splice(idx - 1, 0, item);
+        const tmp = campaign[idx - 1]; campaign[idx - 1] = campaign[idx]; campaign[idx] = tmp;
         if (currentLevelIdx === idx) currentLevelIdx = idx - 1;
         else if (currentLevelIdx === idx - 1) currentLevelIdx = idx;
-        saveCampaign();
-        renderTopbar();
-        renderProgressionModal();
+        saveCampaign(); renderProgressionModal(); renderTopbar();
       };
       row.querySelector('[data-act="down"]').onclick = () => {
         if (idx >= campaign.length - 1) return;
-        const [item] = campaign.splice(idx, 1);
-        campaign.splice(idx + 1, 0, item);
+        const tmp = campaign[idx + 1]; campaign[idx + 1] = campaign[idx]; campaign[idx] = tmp;
         if (currentLevelIdx === idx) currentLevelIdx = idx + 1;
         else if (currentLevelIdx === idx + 1) currentLevelIdx = idx;
-        saveCampaign();
-        renderTopbar();
-        renderProgressionModal();
+        saveCampaign(); renderProgressionModal(); renderTopbar();
       };
       row.querySelector('[data-act="dup"]').onclick = () => {
         const copy = clone(lv);
-        copy.id = `${lv.id}_copy_${Math.random().toString(36).slice(2, 5)}`;
-        copy.name = `${lv.name} (Copy)`;
+        copy.id = 'lvl_' + Math.random().toString(36).slice(2, 7);
+        copy.name = lv.name + ' (Copy)';
         campaign.splice(idx + 1, 0, copy);
-        if (currentLevelIdx > idx) currentLevelIdx++;
-        saveCampaign();
-        renderTopbar();
-        renderProgressionModal();
+        saveCampaign(); renderProgressionModal(); renderTopbar();
       };
       row.querySelector('[data-act="del"]').onclick = () => {
         if (campaign.length <= 1) return;
         campaign.splice(idx, 1);
         if (currentLevelIdx >= campaign.length) currentLevelIdx = campaign.length - 1;
-        saveCampaign();
-        loadLevelByIndex(currentLevelIdx);
-        renderProgressionModal();
+        saveCampaign(); renderProgressionModal(); loadLevelByIndex(currentLevelIdx);
       };
 
       list.appendChild(row);
@@ -3023,272 +3401,160 @@
 
     const pill = document.getElementById('pSummaryPill');
     pill.className = 'val-pill ' + (verifiedFail > 0 ? 'warn' : (verifiedWin === campaign.length ? 'ok' : ''));
-    pill.textContent = `${campaign.length} levels · ${verifiedWin} winnable · ${verifiedFail} draw/loss`;
+    pill.textContent = `${campaignSource} · ${campaign.length} levels · ${verifiedWin} winnable · ${verifiedFail} draw/loss`;
 
     document.getElementById('pJsonTa').value = JSON.stringify(encodeCampaign(campaign), null, 2);
   }
 
-  function runVerifyAll() {
-    if (verifyingAll) return;
-    verifyingAll = true;
+  async function verifyAllCampaignLevels() {
     const btn = document.getElementById('pVerifyAll');
     btn.disabled = true;
     btn.textContent = 'Verifying…';
-
-    let i = 0;
-    const step = () => {
-      if (i >= campaign.length) {
-        verifyingAll = false;
-        btn.disabled = false;
-        btn.textContent = 'Verify All';
-        renderProgressionModal();
-        toast('Finished verifying campaign');
-        return;
-      }
-      const lv = campaign[i++];
-      if (!isLevelValid(lv)) { step(); return; }
-      btn.textContent = `Verifying ${i}/${campaign.length}…`;
-      solveLevelInitial(lv, () => {
-        renderProgressionModal();
-        step();
-      }, 2800);
-    };
-    step();
-  }
-
-  // =========================================================================
-  // 8. DEV: ENGINE INSPECTOR
-  // =========================================================================
-  function runEngineInspector() {
-    const eVal = document.getElementById('eVal');
-    const eStatus = document.getElementById('eStatus');
-    const eNodes = document.getElementById('eNodes');
-    const eTT = document.getElementById('eTT');
-    const eTime = document.getElementById('eTime');
-    const ePV = document.getElementById('ePV');
-    const tb = document.getElementById('eCands');
-
-    if (game.ply >= game.turnSeq.length) {
-      const diff = game.pScore - game.cScore;
-      eVal.textContent = `${diff >= 0 ? '+' : ''}${diff}`;
-      eVal.style.color = diff > 0 ? 'var(--good)' : (diff < 0 ? 'var(--bad)' : 'var(--gold)');
-      eStatus.textContent = 'FINISHED';
-      eNodes.textContent = '0';
-      eTT.textContent = '0';
-      eTime.textContent = '0 ms';
-      ePV.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">Game complete.</span>';
-      tb.innerHTML = '';
-      return;
+    for (let i = 0; i < campaign.length; i++) {
+      const lv = campaign[i];
+      const err = validateBuilderLevel(lv);
+      if (err) continue;
+      btn.textContent = `Verifying ${i + 1}/${campaign.length}…`;
+      const res = await solvePositionAsync(buildSolvePayloadFromLevel(lv, { wantPV: false, timeLimitMs: 3500 }));
+      solveCache[levelHash(lv)] = { val: res.valueForP, status: res.status };
+      saveSolveCache();
+      renderProgressionModal();
     }
-
-    eStatus.textContent = 'SOLVING…';
-    ePV.innerHTML = '';
-    tb.innerHTML = '';
-
-    solvePosition(game, (res) => {
-      eVal.textContent = `${res.value >= 0 ? '+' : ''}${res.value}`;
-      eVal.style.color = res.value > 0 ? 'var(--good)' : (res.value < 0 ? 'var(--bad)' : 'var(--gold)');
-      eStatus.textContent = res.status;
-      eNodes.textContent = res.nodes.toLocaleString();
-      eTT.textContent = res.ttHits.toLocaleString();
-      eTime.textContent = `${res.elapsedMs} ms`;
-
-      ePV.innerHTML = '';
-      if (!res.pv || !res.pv.length) {
-        ePV.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">No principal variation available.</span>';
-      } else {
-        res.pv.forEach((step) => {
-          const chip = document.createElement('span');
-          chip.className = 'pv-chip ' + (step.player === 'P' ? 'p' : 'c');
-          chip.textContent = `${step.player === 'P' ? 'You' : 'CPU'}: ${COLORS[step.card.color].name} (${CARD_RULES[step.card.rule].badge(step.card)}) → ${COORDS[step.cell]} (${step.gain >= 0 ? '+' : ''}${step.gain})`;
-          ePV.appendChild(chip);
-        });
-      }
-
-      tb.innerHTML = '';
-      res.candidates.forEach((c, i) => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td>${i + 1}</td>
-          <td style="color:${COLORS[c.card.color].hex};font-weight:700;">${COLORS[c.card.color].name} · ${CARD_RULES[c.card.rule].badge(c.card)}</td>
-          <td>${COORDS[c.cell]}</td>
-          <td>${c.gain >= 0 ? '+' : ''}${c.gain}</td>
-          <td>${c.value >= 0 ? '+' : ''}${c.value}</td>
-        `;
-        tb.appendChild(tr);
-      });
-    }, 3200);
+    btn.disabled = false;
+    btn.textContent = 'Verify All';
+    toast('All levels verified');
   }
 
   // =========================================================================
-  // 9. DEV: LEVEL BUILDER & CARD DESIGNER
+  // 9. DEV: CUSTOM LEVEL BUILDER, INTERACTIVE CARD DESIGNER & OPTIMAL LINE
   // =========================================================================
+  let bEditingIdx = 0;
   let bLevel = null;
-  let bEditIdx = 0; // campaign slot being edited (-1 if creating brand new)
-  let bBrush = 0;
-  let designerCard = mkCard(0, 'adj8_color', 2, 0);
-  let editingTarget = null;
-  let bSolution = null;
-  let bSolutionStep = 0;
+  let bBrush = 0; // -1 empty, 0..4 colors
+  let dCard = mkCard(0, 'adj8_color', 2, 0);
+  let dEditRef = null; // { side: 'P'|'C', idx: number } or null
+  let bSolution = null; // { levelHash, res, steps: [...], stepIdx: number }
 
   function openBuilderForIndex(idx) {
     clearTimers();
-    bEditIdx = idx;
-    if (idx >= 0 && campaign[idx]) {
-      bLevel = clone(campaign[idx]);
-      document.getElementById('bModalTitle').textContent = `Level Builder — Editing Level #${idx + 1}`;
-      document.getElementById('bSaveSlot').textContent = `Save Level #${idx + 1} & Play`;
-    } else {
-      const nextNum = campaign.length + 1;
-      bLevel = {
-        id: `lvl_${String(nextNum).padStart(2, '0')}_${Math.random().toString(36).slice(2, 5)}`,
-        name: `New Puzzle ${nextNum}`,
-        starter: Array(CELLS).fill(-1),
-        turnSeq: ['P', 'C', 'P', 'C'],
-        pHand: [mkCard(0, 'adj8_color', 2, 0), mkCard(1, 'flat', 3, 0)],
-        cHand: [mkCard(1, 'board_color', 2, 0), mkCard(0, 'blank', 0, 0)]
-      };
-      document.getElementById('bModalTitle').textContent = `Level Builder — New Level`;
-      document.getElementById('bSaveSlot').textContent = `Add to Campaign & Play`;
-    }
-    editingTarget = null;
+    bEditingIdx = idx;
+    bLevel = clone(campaign[idx] || activeLevel);
+    dEditRef = null;
     bSolution = null;
-    bSolutionStep = 0;
+    document.getElementById('bModalTitle').textContent = `Custom Level Builder — Slot #${idx + 1}`;
     document.getElementById('bMsg').style.display = 'none';
     document.getElementById('bSolPanel').style.display = 'none';
     document.getElementById('builderModal').classList.add('open');
-    renderBuilder();
+    initDesignerControls();
+    renderBuilderAll();
   }
 
-  function renderBuilderSolution() {
-    const panel = document.getElementById('bSolPanel');
-    if (!bSolution) {
-      panel.style.display = 'none';
-      return;
-    }
-    panel.style.display = 'flex';
-
-    const { res, starter, steps, levelSig } = bSolution;
-    const total = steps.length;
-    bSolutionStep = Math.max(0, Math.min(total, bSolutionStep));
-
-    const finalP = total > 0 ? steps[total - 1].pScore : 0;
-    const finalC = total > 0 ? steps[total - 1].cScore : 0;
-    const diff = res.value;
-    const sumEl = document.getElementById('bSolSummary');
-    sumEl.className = 'val-pill ' + (diff > 0 ? 'ok' : (diff === 0 ? 'warn' : 'bad'));
-    sumEl.textContent = `[${res.status}] Final You ${finalP} : ${finalC} CPU (${diff >= 0 ? '+' : ''}${diff}) · ${res.elapsedMs} ms`;
-
-    const isStale = levelSig !== levelHash(bLevel);
-    document.getElementById('bSolStale').style.display = isStale ? 'inline-block' : 'none';
-
-    const cells = starter.map(col => (col >= 0 ? { color: col, owner: 'S', pts: null, stepNum: 0 } : null));
-    let latestCell = -1;
-    for (let k = 0; k < bSolutionStep; k++) {
-      const st = steps[k];
-      cells[st.cell] = { color: st.card.color, owner: st.player, pts: st.gain, stepNum: k + 1 };
-      if (k === bSolutionStep - 1) latestCell = st.cell;
-    }
-
-    const boardEl = document.getElementById('bSolBoard');
-    boardEl.innerHTML = '';
-    for (let i = 0; i < CELLS; i++) {
-      const d = document.createElement('div');
-      const c = cells[i];
-      if (c) {
-        d.className = `sol-cell c-${c.color}` + (i === latestCell ? ' latest' : '');
-        const ownerCls = c.owner === 'P' ? 'p' : (c.owner === 'C' ? 'c' : 's');
-        const ptsTxt = c.pts === null ? 'ST' : `${c.pts >= 0 ? '+' : ''}${c.pts}`;
-        d.innerHTML = `
-          <div class="sol-cell-top">
-            <span class="owner-dot ${ownerCls}"></span>
-            <span>${c.stepNum > 0 ? '#' + c.stepNum : ''}</span>
-          </div>
-          <div class="sol-cell-pts">${ptsTxt}</div>
-          <div class="sol-cell-coord">${COORDS[i]}</div>
-        `;
-      } else {
-        d.className = 'sol-cell';
-        d.innerHTML = `<div class="sol-cell-top"></div><div class="sol-cell-pts"></div><div class="sol-cell-coord">${COORDS[i]}</div>`;
-      }
-      boardEl.appendChild(d);
-    }
-
-    document.getElementById('bSolStepLabel').textContent = `Move ${bSolutionStep}/${total}`;
-    document.getElementById('bSolFirst').disabled = bSolutionStep === 0;
-    document.getElementById('bSolPrev').disabled = bSolutionStep === 0;
-    document.getElementById('bSolNext').disabled = bSolutionStep === total;
-    document.getElementById('bSolLast').disabled = bSolutionStep === total;
-
-    const listEl = document.getElementById('bSolSteps');
-    listEl.innerHTML = '';
-    if (!total) {
-      listEl.innerHTML = '<div style="font-size:11px;color:var(--text-muted);padding:8px;">No moves in optimal line.</div>';
-      return;
-    }
-
-    steps.forEach((st, idx) => {
-      const stepNum = idx + 1;
-      const btn = document.createElement('button');
-      let cls = 'sol-step';
-      if (stepNum === bSolutionStep) cls += ' active';
-      else if (stepNum > bSolutionStep) cls += ' future';
-      btn.className = cls;
-      const col = COLORS[st.card.color];
-      const r = CARD_RULES[st.card.rule];
-      btn.innerHTML = `
-        <span class="sol-step-num">#${stepNum}</span>
-        <span class="sol-who ${st.player === 'P' ? 'p' : 'c'}">${st.player === 'P' ? 'YOU' : 'CPU'}</span>
-        <span class="sol-card-desc">
-          <span class="sol-dot" style="background:${col.hex};"></span>
-          <strong style="font-size:11.5px;">${col.name}</strong>
-          <span style="color:var(--text-dim);font-size:11px;">${r.short(st.card)}</span>
-        </span>
-        <span class="sol-sq-badge">→ ${COORDS[st.cell]}</span>
-        <span class="sol-score-col">
-          <strong style="color:${st.gain > 0 ? 'var(--good)' : (st.gain < 0 ? 'var(--bad)' : 'var(--text-dim)')};">${st.gain >= 0 ? '+' : ''}${st.gain}</strong>
-          <span style="color:var(--text-muted);margin-left:5px;">(${st.pScore}:${st.cScore})</span>
-        </span>
-      `;
-      btn.onclick = () => {
-        bSolutionStep = stepNum;
-        renderBuilderSolution();
-      };
-      listEl.appendChild(btn);
-    });
+  function openBuilderForNew() {
+    clearTimers();
+    bEditingIdx = -1;
+    bLevel = {
+      id: 'lvl_' + Math.random().toString(36).slice(2, 7),
+      name: `Level ${campaign.length + 1}`,
+      starter: Array(CELLS).fill(-1),
+      turnSeq: ['P', 'C', 'P', 'C'],
+      pHand: [mkCard(0, 'adj8_color', 3, 0), mkCard(1, 'flat', 2, 0)],
+      cHand: [mkCard(1, 'board_color', 2, 0), mkCard(1, 'flat', 2, 0)]
+    };
+    bLevel.starter[2 * GRID_N + 2] = 0;
+    bLevel.starter[3 * GRID_N + 3] = 0;
+    dEditRef = null;
+    bSolution = null;
+    document.getElementById('bModalTitle').textContent = 'Custom Level Builder — New Level';
+    document.getElementById('bMsg').style.display = 'none';
+    document.getElementById('bSolPanel').style.display = 'none';
+    document.getElementById('builderModal').classList.add('open');
+    initDesignerControls();
+    renderBuilderAll();
   }
 
-  function renderSpatialMiniHtml(diagramType) {
-    const starIdx = 14;
+  function validateBuilderLevel(lv) {
+    const pMoves = lv.turnSeq.filter(x => x === 'P').length;
+    const cMoves = lv.turnSeq.filter(x => x === 'C').length;
+    const emptyCells = lv.starter.filter(x => x === -1).length;
+    if (lv.turnSeq.length === 0) return 'Add at least 1 move to Turn Sequence';
+    if (pMoves !== lv.pHand.length) return `Your moves (${pMoves}) ≠ Your hand (${lv.pHand.length})`;
+    if (cMoves !== lv.cHand.length) return `CPU moves (${cMoves}) ≠ CPU hand (${lv.cHand.length})`;
+    if (lv.turnSeq.length > emptyCells) return `Moves (${lv.turnSeq.length}) exceed empty squares (${emptyCells})`;
+    if (lv.pHand.length > 8 || lv.cHand.length > 8) return 'Max 8 cards per hand';
+    return null;
+  }
+
+  function markBuilderDirty() {
+    if (bSolution && bSolution.hash !== levelHash(bLevel)) {
+      document.getElementById('bSolStale').style.display = 'inline-block';
+    }
+    syncBuilderJsonBox();
+    renderBuilderValidation();
+  }
+
+  function buildSpatialDiagramHTML(diagramType) {
+    const starR = 2, starC = 2;
     let html = '<div class="spatial-mini">';
-    for (let i = 0; i < CELLS; i++) {
-      let cls = 'sm-cell';
-      let txt = '';
-      const hitAdj8 = (ADJ8_LO[starIdx] & BIT_LO[i]) || (ADJ8_HI[starIdx] & BIT_HI[i]);
-      const hitAdj4 = (ADJ4_LO[starIdx] & BIT_LO[i]) || (ADJ4_HI[starIdx] & BIT_HI[i]);
-      const hitRC = (ROW_COL_LO[starIdx] & BIT_LO[i]) || (ROW_COL_HI[starIdx] & BIT_HI[i]);
-      if (i === starIdx) { cls += ' star'; txt = '★'; }
-      else if (diagramType === 'board') cls += ' hit';
-      else if (diagramType === 'anti') cls += ' anti-hit';
-      else if (diagramType === 'adj8' && hitAdj8) cls += ' hit';
-      else if (diagramType === 'empty8' && hitAdj8) cls += ' empty-hit';
-      else if (diagramType === 'adj4' && hitAdj4) cls += ' hit';
-      else if (diagramType === 'rowcol' && hitRC) cls += ' hit';
-      html += `<div class="${cls}">${txt}</div>`;
+    for (let r = 0; r < GRID_N; r++) {
+      for (let c = 0; c < GRID_N; c++) {
+        let cls = 'sm-cell';
+        let txt = '';
+        const dr = Math.abs(r - starR), dc = Math.abs(c - starC);
+        if (r === starR && c === starC) {
+          cls += ' star'; txt = '★';
+        } else if (diagramType === 'board') {
+          cls += ' hit';
+        } else if (diagramType === 'anti') {
+          cls += ' anti-hit';
+        } else if (diagramType === 'adj8' && dr <= 1 && dc <= 1) {
+          cls += ' hit';
+        } else if (diagramType === 'empty8' && dr <= 1 && dc <= 1) {
+          cls += ' empty-hit';
+        } else if (diagramType === 'adj4' && dr + dc === 1) {
+          cls += ' hit';
+        } else if (diagramType === 'rowcol' && (r === starR || c === starC)) {
+          cls += ' hit';
+        }
+        html += `<div class="${cls}">${txt}</div>`;
+      }
     }
     html += '</div>';
     return html;
   }
 
-  function initDesignerStaticControls() {
+  let designerInitialized = false;
+  function initDesignerControls() {
+    if (designerInitialized) {
+      syncDesignerInputsFromCard();
+      return;
+    }
+    designerInitialized = true;
+
+    // Color swatches
+    const sw = document.getElementById('dSwatches');
+    sw.innerHTML = '';
+    COLORS.forEach(c => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `swatch-btn c-${c.id}`;
+      btn.title = c.name;
+      btn.dataset.cid = c.id;
+      btn.onclick = () => { dCard.color = c.id; syncDesignerInputsFromCard(); };
+      sw.appendChild(btn);
+    });
+
+    // Grouped Rule Dropdown
     const ruleSel = document.getElementById('dRuleSelect');
     ruleSel.innerHTML = '';
-    const groups = ['Basic', 'Board-Wide', 'Spatial / Neighbors'];
-    groups.forEach(g => {
+    const groups = {};
+    Object.entries(CARD_RULES).forEach(([key, r]) => {
+      if (!groups[r.group]) groups[r.group] = [];
+      groups[r.group].push([key, r]);
+    });
+    Object.entries(groups).forEach(([gName, entries]) => {
       const og = document.createElement('optgroup');
-      og.label = g;
-      Object.entries(CARD_RULES).forEach(([key, r]) => {
-        if (r.group !== g) return;
+      og.label = gName;
+      entries.forEach(([key, r]) => {
         const opt = document.createElement('option');
         opt.value = key;
         opt.textContent = r.label;
@@ -3296,218 +3562,421 @@
       });
       ruleSel.appendChild(og);
     });
+    ruleSel.onchange = () => {
+      dCard.rule = ruleSel.value;
+      const r = CARD_RULES[dCard.rule];
+      if (!r.needsVal) dCard.value = 0;
+      else if (dCard.value === 0) dCard.value = 2;
+      syncDesignerInputsFromCard();
+    };
 
+    // Value Input
+    const valIn = document.getElementById('dValInput');
+    valIn.oninput = () => {
+      dCard.value = parseInt(valIn.value, 10) || 0;
+      renderDesignerPreview();
+    };
+
+    // Target Color Select
     const tgtSel = document.getElementById('dTgtSelect');
-    tgtSel.innerHTML = COLORS.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    tgtSel.innerHTML = '';
+    COLORS.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = c.name;
+      tgtSel.appendChild(opt);
+    });
+    tgtSel.onchange = () => {
+      dCard.targetColor = parseInt(tgtSel.value, 10) || 0;
+      renderDesignerPreview();
+    };
 
-    const guide = document.getElementById('bGuideGrid');
-    guide.innerHTML = '';
+    // 10 Rules Reference Guide
+    const guideGrid = document.getElementById('bGuideGrid');
+    guideGrid.innerHTML = '';
     Object.entries(CARD_RULES).forEach(([key, r]) => {
-      const sample = mkCard(0, key, key === 'blank' ? 0 : 2, 0);
+      const sample = mkCard(0, key, r.needsVal ? 2 : 0, 0);
       const card = document.createElement('div');
       card.className = 'guide-card';
       card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <strong style="font-size:12px;">${r.label}</strong>
-          <button class="btn" style="padding:2px 7px;font-size:10px;">Load into Designer</button>
-        </div>
-        <div class="rule-explain-top">
-          ${renderSpatialMiniHtml(r.diagram)}
-          <div>
-            <div class="rule-desc-txt">${r.explain(sample)}</div>
-            <div class="rule-self-note">${r.selfNote}</div>
+        <div style="display:flex;gap:10px;align-items:flex-start;">
+          ${buildSpatialDiagramHTML(r.diagram)}
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:11.5px;font-weight:800;margin-bottom:3px;">${r.label}</div>
+            <div style="font-size:11px;color:var(--text-dim);line-height:1.35;">${r.explain(sample)}</div>
           </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span class="mono" style="font-size:10px;color:var(--text-muted);">token: ${r.token}</span>
+          <button class="btn" style="padding:3px 8px;font-size:10.5px;">Load into Designer</button>
         </div>
       `;
       card.querySelector('button').onclick = () => {
-        designerCard.rule = key;
-        if (r.needsVal && designerCard.value === 0) designerCard.value = 2;
+        dCard.rule = key;
+        if (r.needsVal && dCard.value === 0) dCard.value = 2;
+        syncDesignerInputsFromCard();
         document.getElementById('bGuideDrawer').style.display = 'none';
-        renderDesigner();
       };
-      guide.appendChild(card);
+      guideGrid.appendChild(card);
     });
+
+    // Brushes for Starter Board Painter
+    const brushes = document.getElementById('bBrushes');
+    brushes.innerHTML = '';
+    [{ id: -1, label: 'Erase', cls: '' }, ...COLORS.map(c => ({ id: c.id, label: c.name, cls: `c-${c.id}` }))].forEach(b => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.dataset.brush = b.id;
+      btn.style.padding = '4px 8px';
+      btn.style.fontSize = '11px';
+      btn.textContent = b.label;
+      btn.onclick = () => { bBrush = b.id; renderBuilderBrushes(); };
+      brushes.appendChild(btn);
+    });
+
+    syncDesignerInputsFromCard();
   }
 
-  function renderDesigner() {
-    const r = CARD_RULES[designerCard.rule];
-
-    const sw = document.getElementById('dSwatches');
-    sw.innerHTML = '';
-    COLORS.forEach(c => {
-      const b = document.createElement('button');
-      b.className = `swatch-btn c-${c.id}` + (designerCard.color === c.id ? ' active' : '');
-      b.title = c.name;
-      b.onclick = () => { designerCard.color = c.id; renderDesigner(); };
-      sw.appendChild(b);
+  function syncDesignerInputsFromCard() {
+    document.querySelectorAll('#dSwatches .swatch-btn').forEach(btn => {
+      btn.classList.toggle('active', parseInt(btn.dataset.cid, 10) === dCard.color);
     });
-
-    document.getElementById('dRuleSelect').value = designerCard.rule;
+    document.getElementById('dRuleSelect').value = dCard.rule;
+    const r = CARD_RULES[dCard.rule];
     document.getElementById('dValGroup').style.display = r.needsVal ? 'flex' : 'none';
+    document.getElementById('dValLabel').textContent = r.valLabel || 'Value';
+    document.getElementById('dValInput').value = dCard.value;
     document.getElementById('dTgtGroup').style.display = r.needsTarget ? 'flex' : 'none';
-    if (r.needsVal) {
-      document.getElementById('dValLabel').textContent = r.valLabel;
-      document.getElementById('dValInput').value = designerCard.value;
-    }
-    if (r.needsTarget) {
-      document.getElementById('dTgtSelect').value = designerCard.targetColor ?? 0;
-    }
+    document.getElementById('dTgtSelect').value = dCard.targetColor | 0;
 
+    // Edit mode buttons
+    const editing = dEditRef !== null;
+    document.getElementById('dTitle').textContent = editing
+      ? `Editing ${dEditRef.side === 'P' ? 'Your' : 'CPU'} Card #${dEditRef.idx + 1}`
+      : 'Interactive Card Designer';
+    document.getElementById('dAddP').style.display = editing ? 'none' : 'inline-block';
+    document.getElementById('dAddC').style.display = editing ? 'none' : 'inline-block';
+    document.getElementById('dUpdate').style.display = editing ? 'inline-block' : 'none';
+    document.getElementById('dCancelEdit').style.display = editing ? 'inline-block' : 'none';
+
+    renderDesignerPreview();
+  }
+
+  function renderDesignerPreview() {
     const prev = document.getElementById('dPreviewCard');
-    prev.className = `play-card c-${designerCard.color}`;
-    prev.innerHTML = `
-      <div class="card-top">
-        <span class="card-color-lbl">${COLORS[designerCard.color].upper}</span>
-        <span class="card-badge">${r.badge(designerCard)}</span>
-      </div>
-      <div class="card-text">${r.text(designerCard)}</div>
-    `;
+    prev.className = `play-card c-${dCard.color}`;
+    prev.innerHTML = renderCardHTML(dCard, false);
 
+    const r = CARD_RULES[dCard.rule];
     document.getElementById('dExplainBox').innerHTML = `
       <div class="rule-explain-top">
-        ${renderSpatialMiniHtml(r.diagram)}
-        <div>
-          <div class="rule-desc-txt">${r.explain(designerCard)}</div>
+        ${buildSpatialDiagramHTML(r.diagram)}
+        <div style="flex:1;min-width:0;">
+          <div class="rule-desc-txt">${r.explain(dCard)}</div>
           <div class="rule-self-note">${r.selfNote}</div>
         </div>
       </div>
-      <div class="rule-example">${r.example(designerCard)}</div>
+      <div class="rule-example">${r.example(dCard)}</div>
     `;
-
-    const isEd = editingTarget !== null;
-    document.getElementById('dTitle').textContent = isEd
-      ? `Editing ${editingTarget.hand === 'P' ? 'Your' : 'CPU'} Card #${editingTarget.idx + 1}`
-      : 'Interactive Card Designer';
-    document.getElementById('dAddP').style.display = isEd ? 'none' : '';
-    document.getElementById('dAddC').style.display = isEd ? 'none' : '';
-    document.getElementById('dUpdate').style.display = isEd ? '' : 'none';
-    document.getElementById('dCancelEdit').style.display = isEd ? '' : 'none';
   }
 
-  function renderBuilder() {
+  function renderBuilderAll() {
     document.getElementById('bNameInput').value = bLevel.name || '';
     document.getElementById('bIdInput').value = bLevel.id || '';
-    renderDesigner();
+    renderBuilderHands();
+    renderBuilderBrushes();
+    renderBuilderMiniGrid();
+    renderBuilderSeq();
+    renderBuilderValidation();
+    syncBuilderJsonBox();
+  }
 
-    const br = document.getElementById('bBrushes');
-    br.innerHTML = '';
-    [{ id: -1, name: 'Empty', hex: '#6c7689' }, ...COLORS].forEach(c => {
-      const btn = document.createElement('button');
-      btn.className = 'btn';
-      btn.style.padding = '3px 7px';
-      btn.style.fontSize = '10px';
-      btn.style.borderColor = bBrush === c.id ? '#e6e9ef' : 'var(--border)';
-      btn.innerHTML = `<span style="color:${c.hex};">■</span> ${c.name}`;
-      btn.onclick = () => { bBrush = c.id; renderBuilder(); };
-      br.appendChild(btn);
+  function renderBuilderBrushes() {
+    document.querySelectorAll('#bBrushes button').forEach(btn => {
+      const id = parseInt(btn.dataset.brush, 10);
+      const active = id === bBrush;
+      btn.style.borderColor = active ? '#e6e9ef' : '';
+      btn.style.background = active ? (id >= 0 ? `var(--${['red','blue','green','yellow','purple'][id]}-1)` : '#353e4f') : '';
+      btn.style.color = active && id === 3 ? '#1a1812' : '';
     });
+  }
 
-    const mg = document.getElementById('bMiniGrid');
-    mg.innerHTML = '';
-    for (let i = 0; i < CELLS; i++) {
-      const d = document.createElement('div');
-      d.className = 'mini-cell' + (bLevel.starter[i] >= 0 ? ` c-${bLevel.starter[i]}` : '');
-      d.textContent = COORDS[i];
-      d.onclick = () => { bLevel.starter[i] = bBrush; renderBuilder(); };
-      mg.appendChild(d);
-    }
-
-    const sl = document.getElementById('bSeqList');
-    sl.innerHTML = '';
-    if (!bLevel.turnSeq.length) {
-      sl.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">No moves yet. Add moves above.</span>`;
-    }
-    bLevel.turnSeq.forEach((w, idx) => {
-      const sq = document.createElement('button');
-      sq.className = 'seq-sq ' + (w === 'P' ? 'p' : 'c');
-      sq.title = `Move ${idx + 1} (${w === 'P' ? 'You' : 'CPU'}) — click to remove`;
-      sq.onclick = () => { bLevel.turnSeq.splice(idx, 1); renderBuilder(); };
-      sl.appendChild(sq);
-    });
-
+  function renderBuilderHands() {
     document.getElementById('bPCount').textContent = bLevel.pHand.length;
     document.getElementById('bCCount').textContent = bLevel.cHand.length;
 
-    const renderVisualHand = (elId, handKey, handArr, otherArr) => {
-      const wrap = document.getElementById(elId);
-      wrap.innerHTML = '';
-      if (!handArr.length) {
-        wrap.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">Empty hand. Use the Designer above to add cards.</span>`;
-        return;
-      }
-      handArr.forEach((c, idx) => {
-        const r = CARD_RULES[c.rule];
-        const isEd = editingTarget && editingTarget.hand === handKey && editingTarget.idx === idx;
+    const renderSide = (side, arr, el) => {
+      el.innerHTML = '';
+      arr.forEach((card, idx) => {
         const div = document.createElement('div');
-        div.className = `b-mini-card c-${c.color}` + (isEd ? ' editing' : '');
+        div.className = `b-mini-card c-${card.color}`;
+        if (dEditRef && dEditRef.side === side && dEditRef.idx === idx) div.classList.add('editing');
         div.innerHTML = `
-          <div class="card-top" style="margin-bottom:2px;">
-            <span class="card-color-lbl">${COLORS[c.color].upper}</span>
-            <span class="card-badge">${r.badge(c)}</span>
-          </div>
-          <div class="card-text" style="font-size:11px;">${r.text(c)}</div>
+          ${renderCardHTML(card, false)}
           <div class="b-card-actions">
-            <button class="b-icon-btn" data-act="edit" title="Edit Card">✎</button>
-            <button class="b-icon-btn" data-act="dup" title="Duplicate Card">⧉</button>
-            <button class="b-icon-btn" data-act="swap" title="Move to Opponent">⇄</button>
-            <button class="b-icon-btn" data-act="del" title="Delete Card">×</button>
+            <button type="button" class="b-icon-btn" data-a="edit" title="Edit">✎</button>
+            <button type="button" class="b-icon-btn" data-a="dup" title="Duplicate">⧉</button>
+            <button type="button" class="b-icon-btn" data-a="swap" title="Move to other hand">⇄</button>
+            <button type="button" class="b-icon-btn" data-a="del" title="Delete">×</button>
           </div>
         `;
-        div.querySelector('[data-act="edit"]').onclick = () => {
-          editingTarget = { hand: handKey, idx };
-          designerCard = clone(c);
-          renderBuilder();
+        div.querySelector('[data-a="edit"]').onclick = () => {
+          dEditRef = { side, idx };
+          dCard = clone(card);
+          syncDesignerInputsFromCard();
+          renderBuilderHands();
         };
-        div.querySelector('[data-act="dup"]').onclick = () => {
-          handArr.splice(idx + 1, 0, clone(c));
-          renderBuilder();
+        div.querySelector('[data-a="dup"]').onclick = () => {
+          if (arr.length >= 8) { toast('Max 8 cards per hand'); return; }
+          arr.splice(idx + 1, 0, clone(card));
+          renderBuilderHands();
+          markBuilderDirty();
         };
-        div.querySelector('[data-act="swap"]').onclick = () => {
-          const [moved] = handArr.splice(idx, 1);
-          otherArr.push(moved);
-          if (editingTarget && editingTarget.hand === handKey) editingTarget = null;
-          renderBuilder();
+        div.querySelector('[data-a="swap"]').onclick = () => {
+          const other = side === 'P' ? bLevel.cHand : bLevel.pHand;
+          if (other.length >= 8) { toast('Target hand is full (max 8)'); return; }
+          const [moved] = arr.splice(idx, 1);
+          other.push(moved);
+          if (dEditRef && dEditRef.side === side) dEditRef = null;
+          syncDesignerInputsFromCard();
+          renderBuilderHands();
+          markBuilderDirty();
         };
-        div.querySelector('[data-act="del"]').onclick = () => {
-          handArr.splice(idx, 1);
-          if (editingTarget && editingTarget.hand === handKey) editingTarget = null;
-          renderBuilder();
+        div.querySelector('[data-a="del"]').onclick = () => {
+          arr.splice(idx, 1);
+          if (dEditRef && dEditRef.side === side) dEditRef = null;
+          syncDesignerInputsFromCard();
+          renderBuilderHands();
+          markBuilderDirty();
         };
-        wrap.appendChild(div);
+        el.appendChild(div);
       });
     };
-    renderVisualHand('bPHand', 'P', bLevel.pHand, bLevel.cHand);
-    renderVisualHand('bCHand', 'C', bLevel.cHand, bLevel.pHand);
 
-    document.getElementById('bJsonTa').value = JSON.stringify(encodeLevel(bLevel), null, 2);
-    validateBuilder();
-    if (bSolution) renderBuilderSolution();
+    renderSide('P', bLevel.pHand, document.getElementById('bPHand'));
+    renderSide('C', bLevel.cHand, document.getElementById('bCHand'));
   }
 
-  function validateBuilder() {
-    const needP = bLevel.turnSeq.filter(x => x === 'P').length;
-    const needC = bLevel.turnSeq.filter(x => x === 'C').length;
-    const empty = bLevel.starter.filter(x => x === -1).length;
-    const pOk = bLevel.pHand.length === needP;
-    const cOk = bLevel.cHand.length === needC;
-    const spOk = (needP + needC) <= empty && (needP + needC) > 0;
+  function renderBuilderMiniGrid() {
+    const grid = document.getElementById('bMiniGrid');
+    grid.innerHTML = '';
+    for (let i = 0; i < CELLS; i++) {
+      const col = bLevel.starter[i];
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = 'mini-cell' + (col >= 0 ? ` c-${col}` : '');
+      cell.textContent = COORDS[i];
+      cell.onclick = () => {
+        bLevel.starter[i] = (bLevel.starter[i] === bBrush) ? -1 : bBrush;
+        renderBuilderMiniGrid();
+        markBuilderDirty();
+      };
+      grid.appendChild(cell);
+    }
+  }
+
+  function renderBuilderSeq() {
+    const el = document.getElementById('bSeqList');
+    el.innerHTML = '';
+    if (!bLevel.turnSeq.length) {
+      el.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">No moves scheduled yet.</span>';
+      return;
+    }
+    bLevel.turnSeq.forEach((who, idx) => {
+      const sq = document.createElement('button');
+      sq.type = 'button';
+      sq.className = `seq-sq ${who === 'P' ? 'p' : 'c'}`;
+      sq.title = `Move ${idx + 1}: ${who === 'P' ? 'You' : 'CPU'} (click to toggle)`;
+      sq.onclick = () => {
+        bLevel.turnSeq[idx] = who === 'P' ? 'C' : 'P';
+        renderBuilderSeq();
+        markBuilderDirty();
+      };
+      el.appendChild(sq);
+    });
+  }
+
+  function renderBuilderValidation() {
+    const err = validateBuilderLevel(bLevel);
     const pill = document.getElementById('bValPill');
-    pill.className = 'val-pill ' + (pOk && cOk && spOk ? 'ok' : 'warn');
-    pill.textContent = `You: ${needP} moves / ${bLevel.pHand.length} cards ${pOk ? '✓' : '⚠'} | CPU: ${needC} moves / ${bLevel.cHand.length} cards ${cOk ? '✓' : '⚠'}` + (!spOk ? ` | Board space ⚠` : '');
-    return pOk && cOk && spOk;
+    if (err) {
+      pill.className = 'val-pill bad';
+      pill.textContent = err;
+    } else {
+      pill.className = 'val-pill ok';
+      pill.textContent = `Valid · ${bLevel.turnSeq.length} plies (${bLevel.pHand.length}P / ${bLevel.cHand.length}C)`;
+    }
+  }
+
+  function syncBuilderJsonBox() {
+    document.getElementById('bJsonTa').value = JSON.stringify(encodeLevel(bLevel), null, 2);
+  }
+
+  // Optimal Solution Line Playback inside Builder
+  function renderBuilderSolution() {
+    const panel = document.getElementById('bSolPanel');
+    if (!bSolution) { panel.style.display = 'none'; return; }
+    panel.style.display = 'flex';
+
+    const { res, steps, stepIdx, levelSnap } = bSolution;
+    const sumEl = document.getElementById('bSolSummary');
+    if (res.valueForP > 0) {
+      sumEl.className = 'val-pill ok';
+      sumEl.textContent = `WINNABLE (+${res.valueForP}) · ${res.status} · ${res.elapsedMs}ms`;
+    } else if (res.valueForP === 0) {
+      sumEl.className = 'val-pill warn';
+      sumEl.textContent = `DRAW AT BEST (0 — not sufficient) · ${res.status}`;
+    } else {
+      sumEl.className = 'val-pill bad';
+      sumEl.textContent = `UNWINNABLE (${res.valueForP}) · ${res.status}`;
+    }
+
+    document.getElementById('bSolStepLabel').textContent = `Move ${stepIdx}/${steps.length}`;
+    document.getElementById('bSolFirst').disabled = stepIdx <= 0;
+    document.getElementById('bSolPrev').disabled = stepIdx <= 0;
+    document.getElementById('bSolNext').disabled = stepIdx >= steps.length;
+    document.getElementById('bSolLast').disabled = stepIdx >= steps.length;
+
+    // Reconstruct board at stepIdx
+    const board = levelSnap.starter.slice();
+    const owners = levelSnap.starter.map(c => c >= 0 ? 'S' : null);
+    const cellPts = Array(CELLS).fill(null);
+    let latestCell = -1;
+    for (let i = 0; i < stepIdx; i++) {
+      const st = steps[i];
+      board[st.cell] = st.card.color;
+      owners[st.cell] = st.who;
+      cellPts[st.cell] = st.pts;
+      if (i === stepIdx - 1) latestCell = st.cell;
+    }
+
+    const sBoard = document.getElementById('bSolBoard');
+    sBoard.innerHTML = '';
+    for (let i = 0; i < CELLS; i++) {
+      const col = board[i];
+      const div = document.createElement('div');
+      div.className = 'sol-cell' + (col >= 0 ? ` c-${col}` : '') + (i === latestCell ? ' latest' : '');
+      const dotCls = owners[i] === 'P' ? 'p' : (owners[i] === 'C' ? 'c' : (owners[i] === 'S' ? 's' : ''));
+      div.innerHTML = `
+        <div class="sol-cell-top">
+          ${dotCls ? `<span class="owner-dot ${dotCls}"></span>` : '<span></span>'}
+          <span class="sol-cell-coord">${COORDS[i]}</span>
+        </div>
+        <div class="sol-cell-pts">${cellPts[i] !== null ? fmtSigned(cellPts[i]) : ''}</div>
+      `;
+      sBoard.appendChild(div);
+    }
+
+    const stepsEl = document.getElementById('bSolSteps');
+    stepsEl.innerHTML = '';
+    steps.forEach((st, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sol-step' + (idx + 1 === stepIdx ? ' active' : '') + (idx + 1 > stepIdx ? ' future' : '');
+      const col = COLORS[st.card.color];
+      btn.innerHTML = `
+        <span class="sol-step-num">#${idx + 1}</span>
+        <span class="sol-who ${st.who === 'P' ? 'p' : 'c'}">${st.who === 'P' ? 'YOU' : 'CPU'}</span>
+        <span class="sol-card-desc">
+          <span class="sol-dot" style="background:${col.hex};"></span>
+          <span>${col.name} · ${CARD_RULES[st.card.rule].short(st.card)}</span>
+        </span>
+        <span class="sol-sq-badge">${COORDS[st.cell]}</span>
+        <span class="sol-score-col">
+          <span style="color:${st.pts >= 0 ? 'var(--good)' : 'var(--bad)'};font-weight:800;">${fmtSigned(st.pts)}</span>
+          <span style="color:var(--text-muted);margin-left:5px;">(${st.pTotal}:${st.cTotal})</span>
+        </span>
+      `;
+      btn.onclick = () => {
+        bSolution.stepIdx = idx + 1;
+        renderBuilderSolution();
+      };
+      stepsEl.appendChild(btn);
+    });
+  }
+
+  async function verifyBuilderLevel() {
+    const err = validateBuilderLevel(bLevel);
+    const msgEl = document.getElementById('bMsg');
+    if (err) {
+      msgEl.style.display = 'block';
+      msgEl.className = 'val-pill bad';
+      msgEl.textContent = err;
+      return;
+    }
+    msgEl.style.display = 'block';
+    msgEl.className = 'val-pill';
+    msgEl.textContent = 'Running exact 6×6 solver…';
+
+    const snap = clone(bLevel);
+    const res = await solvePositionAsync(buildSolvePayloadFromLevel(snap, { wantPV: true, timeLimitMs: 4500 }));
+    const hash = levelHash(snap);
+    solveCache[hash] = { val: res.valueForP, status: res.status };
+    saveSolveCache();
+
+    // Build annotated step list
+    let pTot = 0, cTot = 0;
+    const steps = res.pv.map(mv => {
+      const card = mv.who === 'P' ? snap.pHand[mv.cardIdx] : snap.cHand[mv.cardIdx];
+      if (mv.who === 'P') pTot += mv.pts;
+      else cTot += mv.pts;
+      return {
+        who: mv.who,
+        card,
+        cell: mv.cell,
+        pts: mv.pts,
+        pTotal: pTot,
+        cTotal: cTot
+      };
+    });
+
+    bSolution = { hash, res, steps, stepIdx: steps.length, levelSnap: snap };
+    document.getElementById('bSolStale').style.display = 'none';
+    msgEl.style.display = 'none';
+    renderBuilderSolution();
   }
 
   // =========================================================================
   // 10. EVENTS & BOOT
   // =========================================================================
-  document.getElementById('btnUndo').onclick = doUndo;
-  document.getElementById('btnRestart').onclick = () => loadLevel(activeLevel);
+  document.getElementById('btnUndo').onclick = () => { if (game) doUndo(); };
+  document.getElementById('btnRestart').onclick = () => { if (activeLevel) loadLevel(activeLevel); };
+  document.getElementById('btnHint').onclick = () => runHint();
+
+  document.getElementById('btnEngine').onclick = () => {
+    clearTimers();
+    document.getElementById('engineModal').classList.add('open');
+    runEngineInspector();
+  };
+  document.getElementById('btnReSolve').onclick = () => runEngineInspector();
+
+  document.getElementById('btnProgression').onclick = () => {
+    clearTimers();
+    renderProgressionModal();
+    document.getElementById('progModal').classList.add('open');
+  };
+
+  document.getElementById('btnBuilder').onclick = () => {
+    openBuilderForIndex(currentLevelIdx);
+  };
 
   document.getElementById('btnModeToggle').onclick = () => {
     setDevMode(!isDevMode);
     toast(isDevMode ? 'Dev Mode enabled' : 'Player Mode enabled');
   };
 
+  // Close modal buttons & backdrop clicks
+  document.querySelectorAll('[data-close]').forEach(btn => {
+    btn.onclick = () => document.getElementById(btn.dataset.close).classList.remove('open');
+  });
+  document.querySelectorAll('.modal-backdrop').forEach(bd => {
+    bd.addEventListener('click', (e) => {
+      if (e.target === bd) bd.classList.remove('open');
+    });
+  });
+
+  // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
     if (e.shiftKey && e.key.toLowerCase() === 'd') {
@@ -3521,66 +3990,48 @@
       if (e.key === 'Escape') anyModalOpen.classList.remove('open');
       return;
     }
+    if (!game) return;
     if (e.key.toLowerCase() === 'z') doUndo();
     else if (e.key.toLowerCase() === 'r') loadLevel(activeLevel);
   });
 
-  document.getElementById('btnHint').onclick = () => {
-    if (game.ply >= game.turnSeq.length || game.turnSeq[game.ply] !== 'P') return;
-    solvePosition(game, (res) => {
-      if (!res.candidates.length) return;
-      const best = res.candidates[0];
-      const idx = game.pHand.findIndex(c => !c.played && cardSig(c) === cardSig(best.card));
-      if (idx === -1) return;
-      hintState = { cardIdx: idx, cell: best.cell, margin: res.value };
-      selectedCardIdx = idx;
-      renderHands();
-      renderBoard();
-      toast(`Best: ${COLORS[best.card.color].name} → ${COORDS[best.cell]} (Optimal ${res.value >= 0 ? '+' : ''}${res.value})`);
-    });
-  };
-
-  document.getElementById('btnEngine').onclick = () => {
-    clearTimers();
-    document.getElementById('engineModal').classList.add('open');
-    runEngineInspector();
-  };
-  document.getElementById('btnReSolve').onclick = runEngineInspector;
-
-  document.getElementById('btnProgression').onclick = () => {
-    clearTimers();
-    document.getElementById('progModal').classList.add('open');
-    renderProgressionModal();
-  };
-
+  // Progression Modal events
   document.getElementById('pNewLevel').onclick = () => {
     document.getElementById('progModal').classList.remove('open');
-    openBuilderForIndex(-1);
+    openBuilderForNew();
   };
-  document.getElementById('pVerifyAll').onclick = runVerifyAll;
+  document.getElementById('pVerifyAll').onclick = () => verifyAllCampaignLevels();
   document.getElementById('pToggleJson').onclick = () => {
     const sec = document.getElementById('pJsonSection');
     sec.style.display = sec.style.display === 'none' ? 'flex' : 'none';
-    if (sec.style.display === 'flex') {
-      document.getElementById('pJsonTa').value = JSON.stringify(encodeCampaign(campaign), null, 2);
-    }
   };
   document.getElementById('pCopyJson').onclick = () => {
-    const ta = document.getElementById('pJsonTa');
-    ta.value = JSON.stringify(encodeCampaign(campaign), null, 2);
-    ta.select();
-    document.execCommand('copy');
-    toast('Compact Campaign JSON copied');
+    copyText(document.getElementById('pJsonTa').value);
+    toast('Copied Campaign JSON');
   };
   document.getElementById('pDownloadJson').onclick = () => {
     const blob = new Blob([JSON.stringify(encodeCampaign(campaign), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'gridcard_campaign.json';
+    a.download = 'levels.json';
     a.click();
     URL.revokeObjectURL(url);
-    toast('Downloaded gridcard_campaign.json');
+    toast('Downloaded levels.json — upload to your repo to publish');
+  };
+  document.getElementById('pReloadRemote').onclick = async () => {
+    const fetched = await fetchRemoteLevels();
+    if (!fetched) {
+      toast('No levels.json found next to index.html');
+      return;
+    }
+    remoteCampaign = fetched;
+    campaign = clone(fetched);
+    campaignSource = 'levels.json';
+    try { localStorage.removeItem(KEY_CAMPAIGN); } catch (_) {}
+    loadLevelByIndex(0);
+    renderProgressionModal();
+    toast(`Loaded ${campaign.length} levels from levels.json`);
   };
   document.getElementById('pImportJson').onclick = () => {
     try {
@@ -3598,43 +4049,18 @@
   };
   document.getElementById('pResetCampaign').onclick = () => {
     campaign = DEFAULT_CAMPAIGN_DATA.levels.map((lv, i) => decodeLevel(lv, i));
+    campaignSource = 'Built-in';
     progress = { completedIds: [], currentId: campaign[0].id };
-    saveCampaign();
+    try { localStorage.removeItem(KEY_CAMPAIGN); } catch (_) {}
     saveProgress();
     loadLevelByIndex(0);
     renderProgressionModal();
-    toast('Reset to default 7-level campaign');
+    toast('Reset to built-in 7-level campaign');
   };
 
-  document.getElementById('btnBuilder').onclick = () => openBuilderForIndex(currentLevelIdx);
-
-  document.getElementById('bNameInput').oninput = (e) => { bLevel.name = e.target.value; };
-  document.getElementById('bIdInput').oninput = (e) => { bLevel.id = e.target.value.trim() || bLevel.id; };
-
-  initDesignerStaticControls();
-  document.getElementById('dRuleSelect').onchange = (e) => {
-    designerCard.rule = e.target.value;
-    if (CARD_RULES[designerCard.rule].needsVal && designerCard.value === 0) designerCard.value = 2;
-    renderDesigner();
-  };
-  document.getElementById('dValInput').oninput = (e) => {
-    designerCard.value = parseInt(e.target.value, 10) || 0;
-    renderDesigner();
-  };
-  document.getElementById('dTgtSelect').onchange = (e) => {
-    designerCard.targetColor = +e.target.value;
-    renderDesigner();
-  };
-  document.getElementById('dAddP').onclick = () => { bLevel.pHand.push(clone(designerCard)); renderBuilder(); };
-  document.getElementById('dAddC').onclick = () => { bLevel.cHand.push(clone(designerCard)); renderBuilder(); };
-  document.getElementById('dUpdate').onclick = () => {
-    if (!editingTarget) return;
-    const arr = editingTarget.hand === 'P' ? bLevel.pHand : bLevel.cHand;
-    arr[editingTarget.idx] = clone(designerCard);
-    editingTarget = null;
-    renderBuilder();
-  };
-  document.getElementById('dCancelEdit').onclick = () => { editingTarget = null; renderBuilder(); };
+  // Builder Modal events
+  document.getElementById('bNameInput').oninput = (e) => { bLevel.name = e.target.value; syncBuilderJsonBox(); };
+  document.getElementById('bIdInput').oninput = (e) => { bLevel.id = e.target.value.trim() || bLevel.id; syncBuilderJsonBox(); };
 
   document.getElementById('bToggleGuide').onclick = () => {
     const g = document.getElementById('bGuideDrawer');
@@ -3643,150 +4069,150 @@
   document.getElementById('bCloseGuide').onclick = () => {
     document.getElementById('bGuideDrawer').style.display = 'none';
   };
+
+  document.getElementById('dAddP').onclick = () => {
+    if (bLevel.pHand.length >= 8) { toast('Max 8 cards per hand'); return; }
+    bLevel.pHand.push(clone(dCard));
+    renderBuilderHands();
+    markBuilderDirty();
+  };
+  document.getElementById('dAddC').onclick = () => {
+    if (bLevel.cHand.length >= 8) { toast('Max 8 cards per hand'); return; }
+    bLevel.cHand.push(clone(dCard));
+    renderBuilderHands();
+    markBuilderDirty();
+  };
+  document.getElementById('dUpdate').onclick = () => {
+    if (!dEditRef) return;
+    const arr = dEditRef.side === 'P' ? bLevel.pHand : bLevel.cHand;
+    arr[dEditRef.idx] = clone(dCard);
+    dEditRef = null;
+    syncDesignerInputsFromCard();
+    renderBuilderHands();
+    markBuilderDirty();
+  };
+  document.getElementById('dCancelEdit').onclick = () => {
+    dEditRef = null;
+    syncDesignerInputsFromCard();
+    renderBuilderHands();
+  };
+
+  document.getElementById('bClearBoard').onclick = () => {
+    bLevel.starter = Array(CELLS).fill(-1);
+    renderBuilderMiniGrid();
+    markBuilderDirty();
+  };
+  document.getElementById('bAddP').onclick = () => { bLevel.turnSeq.push('P'); renderBuilderSeq(); markBuilderDirty(); };
+  document.getElementById('bAddC').onclick = () => { bLevel.turnSeq.push('C'); renderBuilderSeq(); markBuilderDirty(); };
+  document.getElementById('bBackSeq').onclick = () => { bLevel.turnSeq.pop(); renderBuilderSeq(); markBuilderDirty(); };
+  document.getElementById('bClearSeq').onclick = () => { bLevel.turnSeq = []; renderBuilderSeq(); markBuilderDirty(); };
+  document.getElementById('bPatAlt').onclick = () => {
+    const seq = [];
+    let p = bLevel.pHand.length, c = bLevel.cHand.length;
+    while (p > 0 || c > 0) {
+      if (p > 0) { seq.push('P'); p--; }
+      if (c > 0) { seq.push('C'); c--; }
+    }
+    bLevel.turnSeq = seq;
+    renderBuilderSeq();
+    markBuilderDirty();
+  };
+  document.getElementById('bPatSnake').onclick = () => {
+    const seq = [];
+    let p = bLevel.pHand.length, c = bLevel.cHand.length;
+    if (p > 0) { seq.push('P'); p--; }
+    let turn = 'C';
+    while (p > 0 || c > 0) {
+      for (let k = 0; k < 2; k++) {
+        if (turn === 'C' && c > 0) { seq.push('C'); c--; }
+        else if (turn === 'P' && p > 0) { seq.push('P'); p--; }
+      }
+      turn = turn === 'C' ? 'P' : 'C';
+    }
+    bLevel.turnSeq = seq;
+    renderBuilderSeq();
+    markBuilderDirty();
+  };
+
   document.getElementById('bToggleJson').onclick = () => {
     const w = document.getElementById('bJsonWrap');
-    const btn = document.getElementById('bToggleJson');
     const open = w.style.display === 'none';
     w.style.display = open ? 'flex' : 'none';
-    btn.textContent = open ? 'Hide JSON' : 'Show JSON';
+    document.getElementById('bToggleJson').textContent = open ? 'Hide JSON' : 'Show JSON';
   };
-
-  document.querySelectorAll('[data-close]').forEach(btn => {
-    btn.onclick = () => document.getElementById(btn.dataset.close).classList.remove('open');
-  });
-  document.querySelectorAll('.modal-backdrop').forEach(bg => {
-    bg.onclick = (e) => { if (e.target === bg) bg.classList.remove('open'); };
-  });
-
-  document.getElementById('bClearBoard').onclick = () => { bLevel.starter = Array(CELLS).fill(-1); renderBuilder(); };
-  document.getElementById('bAddP').onclick = () => { bLevel.turnSeq.push('P'); renderBuilder(); };
-  document.getElementById('bAddC').onclick = () => { bLevel.turnSeq.push('C'); renderBuilder(); };
-  document.getElementById('bBackSeq').onclick = () => { bLevel.turnSeq.pop(); renderBuilder(); };
-  document.getElementById('bClearSeq').onclick = () => { bLevel.turnSeq = []; renderBuilder(); };
-  document.getElementById('bPatAlt').onclick = () => { bLevel.turnSeq = ['P', 'C', 'P', 'C', 'P', 'C']; renderBuilder(); };
-  document.getElementById('bPatSnake').onclick = () => { bLevel.turnSeq = ['P', 'C', 'C', 'P', 'P', 'C']; renderBuilder(); };
-
-  document.getElementById('bVerify').onclick = () => {
-    const msg = document.getElementById('bMsg');
-    msg.style.display = 'block';
-    if (!validateBuilder()) {
-      msg.className = 'val-pill warn';
-      msg.textContent = 'Fix the move/card count mismatch before verifying.';
-      bSolution = null;
-      renderBuilderSolution();
-      return;
-    }
-    msg.className = 'val-pill';
-    msg.textContent = 'Solving exact optimal play…';
-    const sigSnap = levelHash(bLevel);
-    const starterSnap = bLevel.starter.slice();
-    solveLevelInitial(bLevel, (res) => {
-      const verdict = res.value > 0
-        ? `Optimal Score Diff: +${res.value} — Winnable!`
-        : res.value === 0
-          ? 'Optimal Score Diff: 0 — Draw Only (NOT sufficient; win required)'
-          : `Optimal Score Diff: ${res.value} — Unwinnable`;
-      const first = res.candidates[0];
-      const openTxt = first
-        ? ` | Best Opening: ${res.rootOwner === 'P' ? 'You' : 'CPU'} play ${COLORS[first.card.color].name} (${CARD_RULES[first.card.rule].badge(first.card)}) on ${COORDS[first.cell]}`
-        : '';
-      msg.className = 'val-pill ' + (res.value > 0 ? 'ok' : (res.value === 0 ? 'warn' : 'bad'));
-      msg.textContent = `[${res.status}] ${verdict}${openTxt} (${res.nodes.toLocaleString()} nodes, ${res.elapsedMs} ms)`;
-
-      let pAcc = 0, cAcc = 0;
-      const steps = (res.pv || []).map(st => {
-        if (st.player === 'P') pAcc += st.gain;
-        else cAcc += st.gain;
-        return { ...st, pScore: pAcc, cScore: cAcc };
-      });
-      bSolution = { res, starter: starterSnap, levelSig: sigSnap, steps };
-      bSolutionStep = steps.length;
-      renderBuilderSolution();
-    }, 3200);
-  };
-
-  document.getElementById('bSolFirst').onclick = () => { bSolutionStep = 0; renderBuilderSolution(); };
-  document.getElementById('bSolPrev').onclick = () => { bSolutionStep = Math.max(0, bSolutionStep - 1); renderBuilderSolution(); };
-  document.getElementById('bSolNext').onclick = () => { if (bSolution) { bSolutionStep = Math.min(bSolution.steps.length, bSolutionStep + 1); renderBuilderSolution(); } };
-  document.getElementById('bSolLast').onclick = () => { if (bSolution) { bSolutionStep = bSolution.steps.length; renderBuilderSolution(); } };
-  document.getElementById('bSolHide').onclick = () => { document.getElementById('bSolPanel').style.display = 'none'; };
-  document.getElementById('bSolCopy').onclick = () => {
-    if (!bSolution) return;
-    const lines = [
-      `Optimal Line [${bSolution.res.status}] — Margin: ${bSolution.res.value >= 0 ? '+' : ''}${bSolution.res.value}`
-    ];
-    bSolution.steps.forEach((st, i) => {
-      lines.push(`${i + 1}. ${st.player === 'P' ? 'YOU' : 'CPU'}: ${COLORS[st.card.color].name} (${CARD_RULES[st.card.rule].short(st.card)}) -> ${COORDS[st.cell]} [${st.gain >= 0 ? '+' : ''}${st.gain}] (Score ${st.pScore}:${st.cScore})`);
-    });
-    const ta = document.createElement('textarea');
-    ta.value = lines.join('\n');
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    toast('Optimal line copied');
-  };
-
-  document.getElementById('bSaveSlot').onclick = () => {
-    if (!validateBuilder()) { toast('Fix move/card counts before saving'); return; }
-    const saved = clone(bLevel);
-    if (bEditIdx >= 0 && bEditIdx < campaign.length) {
-      campaign[bEditIdx] = saved;
-      currentLevelIdx = bEditIdx;
-    } else {
-      campaign.push(saved);
-      currentLevelIdx = campaign.length - 1;
-    }
-    saveCampaign();
-    document.getElementById('builderModal').classList.remove('open');
-    loadLevelByIndex(currentLevelIdx);
-    toast(`Saved Level #${currentLevelIdx + 1}`);
-  };
-
-  document.getElementById('bSaveNew').onclick = () => {
-    if (!validateBuilder()) { toast('Fix move/card counts before saving'); return; }
-    const copy = clone(bLevel);
-    copy.id = `lvl_${String(campaign.length + 1).padStart(2, '0')}_${Math.random().toString(36).slice(2, 5)}`;
-    campaign.push(copy);
-    currentLevelIdx = campaign.length - 1;
-    saveCampaign();
-    document.getElementById('builderModal').classList.remove('open');
-    loadLevelByIndex(currentLevelIdx);
-    toast(`Added as Level #${currentLevelIdx + 1}`);
-  };
-
   document.getElementById('bExportJson').onclick = () => {
-    const ta = document.getElementById('bJsonTa');
-    ta.value = JSON.stringify(encodeLevel(bLevel), null, 2);
-    ta.select();
-    document.execCommand('copy');
-    toast('Compact Level JSON copied');
+    copyText(document.getElementById('bJsonTa').value);
+    toast('Copied Compact Level JSON');
   };
-
   document.getElementById('bImportJson').onclick = () => {
     try {
       const parsed = JSON.parse(document.getElementById('bJsonTa').value);
-      const decoded = decodeLevel(parsed, bEditIdx >= 0 ? bEditIdx : campaign.length);
-      if (!decoded.turnSeq.length && !decoded.pHand.length && !decoded.cHand.length) {
-        throw new Error('Missing level sequence/cards');
-      }
-      bLevel = decoded;
-      bSolution = null;
-      renderBuilder();
-      toast('Imported level JSON into builder');
+      bLevel = decodeLevel(parsed, bEditingIdx >= 0 ? bEditingIdx : campaign.length);
+      dEditRef = null;
+      syncDesignerInputsFromCard();
+      renderBuilderAll();
+      markBuilderDirty();
+      toast('Imported level into Builder');
     } catch (err) {
       toast('Invalid JSON: ' + err.message);
     }
   };
 
-  // Boot
-  loadStorage();
-  setDevMode(isDevMode);
+  document.getElementById('bVerify').onclick = () => verifyBuilderLevel();
 
-  // Start on first uncompleted level (or Level 1 if all cleared)
-  let startIdx = campaign.findIndex(lv => !progress.completedIds.includes(lv.id));
-  if (startIdx === -1) startIdx = 0;
-  loadLevelByIndex(startIdx);
+  document.getElementById('bSolFirst').onclick = () => { if (bSolution) { bSolution.stepIdx = 0; renderBuilderSolution(); } };
+  document.getElementById('bSolPrev').onclick = () => { if (bSolution && bSolution.stepIdx > 0) { bSolution.stepIdx--; renderBuilderSolution(); } };
+  document.getElementById('bSolNext').onclick = () => { if (bSolution && bSolution.stepIdx < bSolution.steps.length) { bSolution.stepIdx++; renderBuilderSolution(); } };
+  document.getElementById('bSolLast').onclick = () => { if (bSolution) { bSolution.stepIdx = bSolution.steps.length; renderBuilderSolution(); } };
+  document.getElementById('bSolHide').onclick = () => { document.getElementById('bSolPanel').style.display = 'none'; };
+  document.getElementById('bSolCopy').onclick = () => {
+    if (!bSolution) return;
+    const lines = bSolution.steps.map((st, i) =>
+      `${i + 1}. ${st.who === 'P' ? 'YOU' : 'CPU'} ${COLORS[st.card.color].name} (${CARD_RULES[st.card.rule].short(st.card)}) @ ${COORDS[st.cell]} [${fmtSigned(st.pts)}] -> ${st.pTotal}:${st.cTotal}`
+    );
+    copyText(`Optimal Line (${fmtSigned(bSolution.res.valueForP)}):\n` + lines.join('\n'));
+    toast('Copied optimal line');
+  };
+
+  function saveBuilderLevel(asNew) {
+    const err = validateBuilderLevel(bLevel);
+    const msgEl = document.getElementById('bMsg');
+    if (err) {
+      msgEl.style.display = 'block';
+      msgEl.className = 'val-pill bad';
+      msgEl.textContent = err;
+      return;
+    }
+    const saved = clone(bLevel);
+    if (!saved.name.trim()) saved.name = `Level ${campaign.length + 1}`;
+    let targetIdx;
+    if (asNew || bEditingIdx < 0 || bEditingIdx >= campaign.length) {
+      if (campaign.some(lv => lv.id === saved.id)) {
+        saved.id = 'lvl_' + Math.random().toString(36).slice(2, 7);
+      }
+      campaign.push(saved);
+      targetIdx = campaign.length - 1;
+    } else {
+      campaign[bEditingIdx] = saved;
+      targetIdx = bEditingIdx;
+    }
+    saveCampaign();
+    document.getElementById('builderModal').classList.remove('open');
+    loadLevelByIndex(targetIdx);
+    toast(asNew ? `Added "${saved.name}" as Level ${targetIdx + 1}` : `Saved "${saved.name}"`);
+  }
+
+  document.getElementById('bSaveSlot').onclick = () => saveBuilderLevel(false);
+  document.getElementById('bSaveNew').onclick = () => saveBuilderLevel(true);
+
+  // Boot
+  setDevMode(isDevMode);
+  (async () => {
+    await loadStorage();
+    let startIdx = campaign.findIndex(lv => !progress.completedIds.includes(lv.id));
+    if (startIdx === -1) startIdx = 0;
+    loadLevelByIndex(startIdx);
+  })();
 })();
 </script>
 </body>
