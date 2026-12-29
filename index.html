@@ -1341,10 +1341,10 @@
         </div>
       </div>
 
-      <!-- COLLAPSIBLE 10-RULE REFERENCE GUIDE -->
+      <!-- COLLAPSIBLE 12-RULE REFERENCE GUIDE -->
       <div class="builder-section" id="bGuideDrawer" style="display:none;">
         <div class="builder-sec-head">
-          <span class="metric-lbl">All 10 Card Rules Reference Guide</span>
+          <span class="metric-lbl">All 12 Card Rules Reference Guide</span>
           <button class="btn" id="bCloseGuide" style="padding:3px 8px;font-size:11px;">Hide Guide</button>
         </div>
         <div class="guide-grid" id="bGuideGrid"></div>
@@ -1495,19 +1495,26 @@
 
   const ADJ8_LO = new Int32Array(CELLS), ADJ8_HI = new Int32Array(CELLS);
   const ADJ4_LO = new Int32Array(CELLS), ADJ4_HI = new Int32Array(CELLS);
+  const ROW_LO = new Int32Array(CELLS), ROW_HI = new Int32Array(CELLS);
+  const COL_LO = new Int32Array(CELLS), COL_HI = new Int32Array(CELLS);
   const ROW_COL_LO = new Int32Array(CELLS), ROW_COL_HI = new Int32Array(CELLS);
   for (let idx = 0; idx < CELLS; idx++) {
     const r = Math.floor(idx / GRID_N), c = idx % GRID_N;
-    let m8Lo = 0, m8Hi = 0, m4Lo = 0, m4Hi = 0, rcLo = 0, rcHi = 0;
+    let m8Lo = 0, m8Hi = 0, m4Lo = 0, m4Hi = 0;
+    let rowLo = 0, rowHi = 0, colLo = 0, colHi = 0, rcLo = 0, rcHi = 0;
     for (let i = 0; i < CELLS; i++) {
       const rr = Math.floor(i / GRID_N), cc = i % GRID_N;
       const dr = Math.abs(rr - r), dc = Math.abs(cc - c);
       if (dr <= 1 && dc <= 1 && i !== idx) { m8Lo |= BIT_LO[i]; m8Hi |= BIT_HI[i]; }
       if (dr + dc === 1) { m4Lo |= BIT_LO[i]; m4Hi |= BIT_HI[i]; }
+      if (rr === r) { rowLo |= BIT_LO[i]; rowHi |= BIT_HI[i]; }
+      if (cc === c) { colLo |= BIT_LO[i]; colHi |= BIT_HI[i]; }
       if (rr === r || cc === c) { rcLo |= BIT_LO[i]; rcHi |= BIT_HI[i]; }
     }
     ADJ8_LO[idx] = m8Lo; ADJ8_HI[idx] = m8Hi;
     ADJ4_LO[idx] = m4Lo; ADJ4_HI[idx] = m4Hi;
+    ROW_LO[idx] = rowLo; ROW_HI[idx] = rowHi;
+    COL_LO[idx] = colLo; COL_HI[idx] = colHi;
     ROW_COL_LO[idx] = rcLo; ROW_COL_HI[idx] = rcHi;
   }
 
@@ -1628,6 +1635,50 @@
         const addLo = c.color === t ? BIT_LO[cell] : 0;
         const addHi = c.color === t ? BIT_HI[cell] : 0;
         return c.value * pop36((m.cmLo[t] | addLo) & ROW_COL_LO[cell], (m.cmHi[t] | addHi) & ROW_COL_HI[cell]);
+      }
+    },
+    row_color: {
+      token: 'row',
+      group: 'Spatial / Neighbors',
+      label: 'Same Row — Count Color',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Card (+V)',
+      diagram: 'row',
+      selfNote: 'Checks the entire row of the placed square (includes itself if its color matches).',
+      explain: (c) => `Counts ${COLORS[c.targetColor].name} cards in the same row and multiplies by ${c.value}.`,
+      example: (c) => `Example: 3 ${COLORS[c.targetColor].name} cards in the same row → 3 × ${c.value} = +${3 * c.value} pts.`,
+      badge: (c) => `×${c.value} ROW`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} row`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards in the same row.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        const addLo = c.color === t ? BIT_LO[cell] : 0;
+        const addHi = c.color === t ? BIT_HI[cell] : 0;
+        return c.value * pop36((m.cmLo[t] | addLo) & ROW_LO[cell], (m.cmHi[t] | addHi) & ROW_HI[cell]);
+      }
+    },
+    column_color: {
+      token: 'col',
+      group: 'Spatial / Neighbors',
+      label: 'Same Column — Count Color',
+      spatial: true,
+      needsVal: true,
+      needsTarget: true,
+      valLabel: 'Points per Card (+V)',
+      diagram: 'column',
+      selfNote: 'Checks the entire column of the placed square (includes itself if its color matches).',
+      explain: (c) => `Counts ${COLORS[c.targetColor].name} cards in the same column and multiplies by ${c.value}.`,
+      example: (c) => `Example: 3 ${COLORS[c.targetColor].name} cards in the same column → 3 × ${c.value} = +${3 * c.value} pts.`,
+      badge: (c) => `×${c.value} COL`,
+      short: (c) => `${c.value}× ${COLORS[c.targetColor].name} column`,
+      text: (c) => `Scores ${c.value}× the number of ${COLORS[c.targetColor].name} cards in the same column.`,
+      eval: (cell, c, m) => {
+        const t = c.targetColor | 0;
+        const addLo = c.color === t ? BIT_LO[cell] : 0;
+        const addHi = c.color === t ? BIT_HI[cell] : 0;
+        return c.value * pop36((m.cmLo[t] | addLo) & COL_LO[cell], (m.cmHi[t] | addHi) & COL_HI[cell]);
       }
     },
     board_unique_colors: {
@@ -3571,7 +3622,9 @@
           cls += ' empty-hit';
         } else if (diagramType === 'adj4' && dr + dc === 1) {
           cls += ' hit';
-        } else if (diagramType === 'rowcol' && (r === starR || c === starC)) {
+        } else if ((diagramType === 'rowcol' || diagramType === 'row') && r === starR) {
+          cls += ' hit';
+        } else if ((diagramType === 'rowcol' || diagramType === 'column') && c === starC) {
           cls += ' hit';
         }
         html += `<div class="${cls}">${txt}</div>`;

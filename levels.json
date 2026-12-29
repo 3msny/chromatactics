@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "levels": [
+    {
+      "id": "lv_1",
+      "name": "level 1",
+      "size": 6,
+      "seq": "PPCP",
+      "board": "D3R,C4R",
+      "p": [
+        "R:blank",
+        "R:blank",
+        "R:adj4:1R"
+      ],
+      "c": [
+        "R:adj4:1R"
+      ]
+    },
+    {
+      "id": "lv_2",
+      "name": "level 2",
+      "size": 6,
+      "seq": "PPCCCPP",
+      "board": "C3R,D4R",
+      "p": [
+        "R:blank",
+        "R:blank",
+        "R:adj4:1R",
+        "R:adj4:1R"
+      ],
+      "c": [
+        "R:adj4:1R",
+        "R:adj4:1R",
+        "R:blank"
+      ]
+    },
+    {
+      "id": "lv_3",
+      "name": "Level 3",
+      "size": 6,
+      "seq": "PCCPPPCCP",
+      "board": "C3R,D4R",
+      "p": [
+        "R:blank",
+        "R:blank",
+        "R:blank",
+        "R:adj8:1R",
+        "R:adj8:1R"
+      ],
+      "c": [
+        "R:blank",
+        "R:blank",
+        "R:adj8:1R",
+        "R:adj8:1R"
+      ]
+    },
+    {
+      "id": "lvl_45639",
+      "name": "4 - mix 8 surrounding and orthogonal",
+      "size": 6,
+      "seq": "PCPCPCP",
+      "board": "B3R,C3R,D4R,E4R",
+      "p": [
+        "R:adj8:1R",
+        "R:blank",
+        "R:blank",
+        "R:adj4:1R"
+      ],
+      "c": [
+        "R:adj8:1R",
+        "R:adj4:1R",
+        "R:blank"
+      ]
+    },
+    {
+      "id": "lvl_hxd84",
+      "name": "Level 5",
+      "size": 6,
+      "seq": "PCPPCP",
+      "board": "C3R,D4B",
+      "p": [
+        "R:blank",
+        "B:blank",
+        "B:adj8:1B",
+        "R:adj8:1R"
+      ],
+      "c": [
+        "B:adj8:1B",
+        "R:adj8:1R"
+      ]
+    },
+    {
+      "id": "lvl_cegmd",
+      "name": "lv 6",
+      "size": 6,
+      "seq": "PCCCPPCP",
+      "board": "C3R,E3B,B4B,D4R",
+      "p": [
+        "B:blank",
+        "B:blank",
+        "R:adj8:1R",
+        "R:adj8:1R"
+      ],
+      "c": [
+        "B:adj8:1B",
+        "B:adj8:1B",
+        "R:blank",
+        "R:blank"
+      ]
+    }
+  ]
+}
