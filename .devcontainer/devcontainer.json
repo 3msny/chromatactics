@@ -1,0 +1,14 @@
+{
+  "name": "chromatactics",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "postCreateCommand": {
+    "deps": "npm install",
+    "kilo": "curl -fsSL https://kilo.ai | bash",
+    "opencode": "curl -fsSL https://opencode.ai/v2/install | bash"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": []
+    }
+  }
+}
