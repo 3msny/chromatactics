@@ -3,6 +3,8 @@ a puzzle game about colors
 
 play at https://3msny.github.io/chromatactics/
 
+the stuff below is ai generated idk why it's there but i'll keep it until later
+
 ## Precomputed CPU strategies
 
 Generate a strategy for a campaign level with Node.js:
