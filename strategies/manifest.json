@@ -4,13 +4,20 @@
     "lv_1": {
       "levelHash": "PPCP|D3R,C4R|R:blank;R:blank;R:adj4:1R|R:adj4:1R",
       "file": "strategies/lv_1.json",
-      "visitedStates": 1786,
-      "cpuDecisions": 1683,
-      "solverCalls": 1122,
-      "solveCacheHits": 561,
-      "solverNodes": 17657,
-      "finishedLeaves": 1683,
-      "elapsedMs": 522
+      "bytes": 576,
+      "cutoffRemainingPlies": 2,
+      "visitedStates": 337,
+      "cpuDecisions": 0,
+      "solverCalls": 0,
+      "solveCacheHits": 0,
+      "solverNodes": 0,
+      "frontierCpuStates": 314,
+      "frontierSampleCount": 100,
+      "frontierSampleP95Ms": 1,
+      "frontierSampleMaxMs": 9,
+      "frontierSampleNodes": 1529,
+      "finishedLeaves": 0,
+      "elapsedMs": 89
     }
   }
 }

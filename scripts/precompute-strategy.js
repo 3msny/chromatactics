@@ -3,7 +3,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 const { performance } = require('node:perf_hooks');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -24,6 +23,51 @@ const RULES = {
 };
 const COLOR_CODES = ['R', 'B', 'G', 'Y', 'P'];
 const MAX_PLY = 36;
+
+const D4_SYM = Array.from({ length: 8 }, (_, sym) => {
+  const map = new Uint8Array(36);
+  for (let row = 0; row < 6; row++) {
+    for (let col = 0; col < 6; col++) {
+      const cell = row * 6 + col;
+      const coords = [
+        [row, col],
+        [col, 5 - row],
+        [5 - row, 5 - col],
+        [5 - col, row],
+        [row, 5 - col],
+        [5 - row, col],
+        [col, row],
+        [5 - col, 5 - row]
+      ];
+      map[cell] = coords[sym][0] * 6 + coords[sym][1];
+    }
+  }
+  return map;
+});
+
+function canonicalBoard(board, pHand, cHand, pMask, cMask) {
+  const hasAxisSpecificRule = (hand, mask) => hand.some((card, idx) =>
+    (mask & (1 << idx)) && (card.rule === 'row_color' || card.rule === 'column_color'));
+  const axisSpecific = hasAxisSpecificRule(pHand, pMask) || hasAxisSpecificRule(cHand, cMask);
+  let bestBoard = Array.from(board);
+  let bestTransform = 0;
+
+  for (let sym = 1; sym < (axisSpecific ? 1 : 8); sym++) {
+    const transformed = Array(36).fill(-1);
+    for (let cell = 0; cell < 36; cell++) transformed[D4_SYM[sym][cell]] = board[cell];
+    let isBefore = false;
+    for (let cell = 0; cell < 36; cell++) {
+      if (transformed[cell] === bestBoard[cell]) continue;
+      isBefore = transformed[cell] < bestBoard[cell];
+      break;
+    }
+    if (isBefore) {
+      bestBoard = transformed;
+      bestTransform = sym;
+    }
+  }
+  return { board: bestBoard, transform: bestTransform };
+}
 
 function decodeBoard(src) {
   const board = Array(36).fill(-1);
@@ -74,17 +118,12 @@ function levelHash(level, board) {
 }
 
 function loadSolverFactory() {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const start = html.indexOf('  function createSolverCore() {');
-  const end = html.indexOf('\n\n  // Instantiate inline Web Worker', start);
-  if (start < 0 || end < 0) throw new Error('Could not locate createSolverCore in index.html');
-  const source = html.slice(start, end).trim();
-  return vm.runInNewContext(`(${source})`, { performance });
+  return require(path.join(ROOT, 'scripts', 'solver-core.js'));
 }
 
 function policyKey(board, turnSeq, ply, pHandKey, cHandKey, pMask, cMask) {
   return JSON.stringify([
-    'strategy-v1',
+    'strategy-v2',
     Array.from(board),
     turnSeq,
     ply,
@@ -145,6 +184,10 @@ function main() {
     pGroups.get(sig).push(idx);
   });
   const pGroupLists = [...pGroups.values()];
+  const pGroupByIndex = [];
+  pGroupLists.forEach((indices, groupIdx) => {
+    indices.forEach(idx => { pGroupByIndex[idx] = groupIdx; });
+  });
   const visited = new Set();
   const solveCache = new Map();
   const moves = new Map();
@@ -157,10 +200,10 @@ function main() {
   let finishedLeaves = 0;
   const startedAt = performance.now();
 
-  function compactBoardKey() {
+  function compactBoardKey(source = board) {
     let key = '';
-    for (let cell = 0; cell < board.length; cell++) {
-      key += board[cell] < 0 ? '.' : String(board[cell]);
+    for (let cell = 0; cell < source.length; cell++) {
+      key += source[cell] < 0 ? '.' : String(source[cell]);
     }
     return key;
   }
@@ -183,8 +226,10 @@ function main() {
       return;
     }
 
-    const boardKey = compactBoardKey();
-    const visitedKey = `${boardKey}|${pMask.toString(36)}|${cMask.toString(36)}`;
+    const canonicalMask = canonicalPMask(pMask);
+    const canonical = canonicalBoard(board, pHand, cHand, pMask, cMask);
+    const canonicalBoardKey = compactBoardKey(canonical.board);
+    const visitedKey = `${canonicalBoardKey}|${canonicalMask.toString(36)}|${cMask.toString(36)}`;
     if (visited.has(visitedKey)) return;
     visited.add(visitedKey);
 
@@ -223,6 +268,7 @@ function main() {
     }
 
     if (who === 'C') {
+      const boardKey = compactBoardKey();
       const cacheKey = `${boardKey}|${canonicalPMask(pMask).toString(36)}|${cMask.toString(36)}`;
       let bestMove = solveCache.get(cacheKey);
       if (bestMove) {
@@ -252,8 +298,8 @@ function main() {
         solveCache.set(cacheKey, bestMove);
       }
 
-      const key = policyKey(board, turnSeq, ply, pHandKey, cHandKey, pMask, cMask);
-      moves.set(key, bestMove);
+      const key = policyKey(canonical.board, turnSeq, ply, pHandKey, cHandKey, canonicalMask, cMask);
+      moves.set(key, { ...bestMove, cell: D4_SYM[canonical.transform][bestMove.cell] });
       const cell = bestMove.cell;
       board[cell] = cHand[bestMove.cardIdx].color;
       walk(ply + 1, pMask, cMask & ~(1 << bestMove.cardIdx));
@@ -261,8 +307,12 @@ function main() {
       return;
     }
 
+    const branchedGroups = new Set();
     for (let cardIdx = 0; cardIdx < pHand.length; cardIdx++) {
       if (!(pMask & (1 << cardIdx))) continue;
+      const groupIdx = pGroupByIndex[cardIdx];
+      if (branchedGroups.has(groupIdx)) continue;
+      branchedGroups.add(groupIdx);
       for (let cell = 0; cell < board.length; cell++) {
         if (board[cell] !== -1) continue;
         board[cell] = pHand[cardIdx].color;
@@ -280,13 +330,13 @@ function main() {
     ? Math.round(sortedFrontierTimes[Math.ceil(sortedFrontierTimes.length * 0.95) - 1])
     : 0;
   const strategy = {
-    version: 1,
+    version: 2,
     levelId: level.id,
     levelHash: levelHash(level, initialBoard),
     cutoffRemainingPlies,
     policy: cutoffRemainingPlies
-      ? `Exact best CPU move; branch over every legal player card/cell choice; live exact solve at CPU turns with ${cutoffRemainingPlies} or fewer plies remaining.`
-      : 'Exact best CPU move; branch over every legal player card/cell choice through the final CPU decision.',
+      ? `Exact best CPU move; branch over distinct player card/cell choices; canonicalize D4-symmetric positions when safe; live exact solve at CPU turns with ${cutoffRemainingPlies} or fewer plies remaining.`
+      : 'Exact best CPU move; branch over distinct player card/cell choices and canonicalize D4-symmetric positions when safe through the final CPU decision.',
     stats: {
       visitedStates: visited.size,
       cpuDecisions: moves.size,
@@ -295,7 +345,7 @@ function main() {
       solverNodes,
       frontierCpuStates,
       frontierSampleCount: frontierSampleTimes.length,
-      frontierSampleP95Ms,
+      frontierSampleP95Ms: frontierP95Ms,
       frontierSampleMaxMs: Math.round(frontierSampleTimes.reduce((max, ms) => Math.max(max, ms), 0)),
       frontierSampleNodes,
       finishedLeaves,
@@ -309,6 +359,7 @@ function main() {
   const strategyFile = `${level.id}.json`;
   const strategyPath = path.join(strategyDir, strategyFile);
   fs.writeFileSync(strategyPath, `${JSON.stringify(strategy)}\n`);
+  const bytes = fs.statSync(strategyPath).size;
 
   const manifestPath = path.join(strategyDir, 'manifest.json');
   let manifest = { version: 1, entries: {} };
@@ -321,12 +372,12 @@ function main() {
   manifest.entries[level.id] = {
     levelHash: strategy.levelHash,
     file: `strategies/${strategyFile}`,
+    bytes,
     cutoffRemainingPlies,
     ...strategy.stats
   };
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-  const bytes = fs.statSync(strategyPath).size;
   console.log(JSON.stringify({ ...strategy.stats, strategyFile: `strategies/${strategyFile}`, bytes }, null, 2));
 }
 
