@@ -35,13 +35,21 @@ values are provisional estimates; the displayed candidates and evaluations
 can change as deeper search results arrive. Browsers using the synchronous
 solver fallback show the final candidates instead of live updates.
 
-## Solver files
+## Code organization
 
+`scripts/game-rules.js` is the canonical registry for rule IDs, compact tokens,
+and spatial-rule metadata; `scripts/card-rules.js` contains scoring and card
+presentation behavior. `scripts/campaign-codec.js` handles level serialization,
+and `scripts/campaign-store.js` handles persistence and remote campaign loading.
 `scripts/solver-core.js` contains the exact search engine and is shared by the
-page's synchronous fallback, the Web Worker, and the strategy precompute
-script. `scripts/solver-worker.js` handles worker requests and streams
-candidate progress; `index.html` owns the UI and solver lifecycle.
-Run the solver regression tests with `node --test tests/solver-core.test.js`.
+page, Web Worker, and strategy precompute script. `scripts/solver-worker.js`
+handles worker requests, while `scripts/solver-client.js` owns its lifecycle,
+position cache, and synchronous fallback. `scripts/level-builder.js` owns the
+Dev Mode builder. `scripts/strategy-book.js` owns precomputed strategy loading,
+symmetry-canonicalized lookups, and runtime diagnostics. `scripts/app.js` is
+the native-ES-module entry point; `index.html` owns the markup and `styles.css`
+the page styles. `package.json` configures Node.js for ES modules. Run the
+regression tests with `npm test`.
 
 The first-level pilot is included as `strategies/lv_1.json`. With a two-ply
 cutoff, it has 314 unique live-solver frontier states and occupies 576 bytes.

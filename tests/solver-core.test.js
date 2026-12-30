@@ -1,8 +1,8 @@
 'use strict';
 
-const assert = require('node:assert/strict');
-const test = require('node:test');
-const createSolverCore = require('../scripts/solver-core.js');
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import createSolverCore from '../scripts/solver-core.js';
 
 test('frontier evaluation handles remaining spatial cards during iterative search', () => {
   const core = createSolverCore();

@@ -1,26 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { performance } = require('node:perf_hooks');
+import fs from 'node:fs';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { GAME_RULES } from './game-rules.js';
+import createSolverCore from './solver-core.js';
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const COLORS = { R: 0, B: 1, G: 2, Y: 3, P: 4 };
-const RULES = {
-  blank: 'blank',
-  flat: 'flat',
-  board: 'board_color',
-  adj8: 'adj8_color',
-  adj4: 'adj4_color',
-  rc: 'row_col_color',
-  row: 'row_color',
-  col: 'column_color',
-  uniq: 'board_unique_colors',
-  empty8: 'adj8_empty',
-  pair: 'pair_bonus',
-  anti: 'board_anti_color'
-};
+const RULES = GAME_RULES.tokenToKey;
 const COLOR_CODES = ['R', 'B', 'G', 'Y', 'P'];
 const MAX_PLY = 36;
 
@@ -118,7 +108,7 @@ function levelHash(level, board) {
 }
 
 function loadSolverFactory() {
-  return require(path.join(ROOT, 'scripts', 'solver-core.js'));
+  return createSolverCore;
 }
 
 function policyKey(board, turnSeq, ply, pHandKey, cHandKey, pMask, cMask) {

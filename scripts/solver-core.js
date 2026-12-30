@@ -1,5 +1,7 @@
 'use strict';
 
+import { GAME_RULES } from './game-rules.js';
+
 function createSolverCore() {
   const N = 6, C = 36, M18 = 0x3FFFF;
   const POP16 = new Uint8Array(65536);
@@ -98,12 +100,8 @@ function createSolverCore() {
   const ttMove = new Int16Array(TT_SIZE);
   const ttDepth = new Uint8Array(TT_SIZE);
 
-  const RULE_ID = {
-    blank: 0, flat: 1, board_color: 2, adj8_color: 3, adj4_color: 4,
-    row_col_color: 5, board_unique_colors: 6, adj8_empty: 7, pair_bonus: 8, board_anti_color: 9,
-    row_color: 10, column_color: 11
-  };
-  const IS_SPATIAL = [0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1];
+  const RULE_ID = GAME_RULES.idByKey;
+  const IS_SPATIAL = GAME_RULES.spatialById;
   let activeColorCounts = new Int32Array(5);
   let activeUniqueCount = 0;
 
@@ -1120,7 +1118,4 @@ function createSolverCore() {
   return { solve };
 }
 
-globalThis.createSolverCore = createSolverCore;
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = createSolverCore;
-}
+export default createSolverCore;

@@ -1,8 +1,8 @@
 'use strict';
 
-importScripts('./solver-core.js');
+import createSolverCore from './solver-core.js';
 
-const core = self.createSolverCore();
+const core = createSolverCore();
 
 self.onmessage = event => {
   const { id, payload } = event.data;
