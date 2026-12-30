@@ -41,6 +41,7 @@ solver fallback show the final candidates instead of live updates.
 page's synchronous fallback, the Web Worker, and the strategy precompute
 script. `scripts/solver-worker.js` handles worker requests and streams
 candidate progress; `index.html` owns the UI and solver lifecycle.
+Run the solver regression tests with `node --test tests/solver-core.test.js`.
 
 The first-level pilot is included as `strategies/lv_1.json`. With a two-ply
 cutoff, it has 314 unique live-solver frontier states and occupies 576 bytes.

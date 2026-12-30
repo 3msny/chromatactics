@@ -2534,8 +2534,14 @@
       });
     } else {
       if (!syncSolver) syncSolver = window.createSolverCore();
-      result = await new Promise((resolve) => {
-        setTimeout(() => resolve(syncSolver.solve(payload)), 0);
+      result = await new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            resolve(syncSolver.solve(payload));
+          } catch (error) {
+            reject(error);
+          }
+        }, 0);
       });
     }
     rememberExactSolve(key, payload, result);

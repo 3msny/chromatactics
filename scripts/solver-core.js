@@ -447,7 +447,15 @@ function createSolverCore() {
 
     function evalFrontier(ply, pMask, cMask) {
       const scratch = frontierScratch[ply];
-      const { cards, sides, values, best, second, bestCell: bestCells, claims } = scratch;
+      const {
+        cards,
+        sides,
+        values,
+        best: bestValues,
+        second: secondValues,
+        bestCell: bestCells,
+        claims
+      } = scratch;
       const { colorCounts, turnCounts, turnSums, timingRisk } = scratch;
       colorCounts.fill(0);
       turnCounts.fill(0);
@@ -552,8 +560,8 @@ function createSolverCore() {
         }
         if (bestCell >= 0) claims[bestCell]++;
         bestCells[i] = bestCell;
-        best[i] = bestCell < 0 ? 0 : best;
-        second[i] = bestCell < 0 ? 0 : (second === -INF ? best : second);
+        bestValues[i] = bestCell < 0 ? 0 : best;
+        secondValues[i] = bestCell < 0 ? 0 : (second === -INF ? best : second);
       }
 
       let pPotential = 0, cPotential = 0;
@@ -563,7 +571,7 @@ function createSolverCore() {
           const competingClaims = claims[bestCells[i]] - 1;
           const contention = Math.min(0.3, competingClaims * 0.1);
           const blend = Math.min(0.5, 0.1 + timingRisk[sides[i]] + contention);
-          value = Math.round(best[i] * (1 - blend) + second[i] * blend);
+          value = Math.round(bestValues[i] * (1 - blend) + secondValues[i] * blend);
         }
         if (sides[i] === 0) pPotential += value;
         else cPotential += value;
