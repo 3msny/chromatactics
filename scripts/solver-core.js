@@ -57,6 +57,10 @@ function createSolverCore() {
       for (let s = 0; s < 8; s++) SYM[s][i] = coords[s][0] * N + coords[s][1];
     }
   }
+  // 180° rotation and the two axis flips keep rows as rows and columns as columns,
+  // so they remain valid even while row_color / column_color cards are unplayed.
+  const AXIS_SYMS = [2, 4, 5];
+
   const SYM_MASK_LO = new Uint32Array(8 * 4 * 512);
   const SYM_MASK_HI = new Uint32Array(8 * 4 * 512);
   for (let s = 0; s < 8; s++) {
@@ -82,23 +86,49 @@ function createSolverCore() {
   };
   const Z_CELL_A = new Uint32Array(C * 5), Z_CELL_B = new Uint32Array(C * 5);
   for (let i = 0; i < C * 5; i++) { Z_CELL_A[i] = rng32(); Z_CELL_B[i] = rng32(); }
-  const Z_PMASK_A = new Uint32Array(256), Z_PMASK_B = new Uint32Array(256);
-  const Z_CMASK_A = new Uint32Array(256), Z_CMASK_B = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    Z_PMASK_A[i] = rng32(); Z_PMASK_B[i] = rng32();
-    Z_CMASK_A[i] = rng32(); Z_CMASK_B[i] = rng32();
+  // Per-card keys avoid 8-bit hand-mask aliasing on levels with 9+ cards per hand.
+  // Arrays grow on demand with the core's deterministic RNG so keys stay stable
+  // across reuseTT solves.
+  let cardKeysLen = 0;
+  let Z_PCARD_A = new Uint32Array(0), Z_PCARD_B = new Uint32Array(0);
+  let Z_CCARD_A = new Uint32Array(0), Z_CCARD_B = new Uint32Array(0);
+  let Z_PLY_A = new Uint32Array(0), Z_PLY_B = new Uint32Array(0);
+  function ensureKeys(cardCount, plyCount) {
+    if (cardCount > cardKeysLen) {
+      const grownA = new Uint32Array(cardCount), grownB = new Uint32Array(cardCount);
+      grownA.set(Z_PCARD_A); grownB.set(Z_PCARD_B);
+      Z_PCARD_A = grownA; Z_PCARD_B = grownB;
+      const ccA = new Uint32Array(cardCount), ccB = new Uint32Array(cardCount);
+      ccA.set(Z_CCARD_A); ccB.set(Z_CCARD_B);
+      Z_CCARD_A = ccA; Z_CCARD_B = ccB;
+      for (let i = cardKeysLen; i < cardCount; i++) {
+        Z_PCARD_A[i] = rng32(); Z_PCARD_B[i] = rng32();
+        Z_CCARD_A[i] = rng32(); Z_CCARD_B[i] = rng32();
+      }
+      cardKeysLen = cardCount;
+    }
+    if (plyCount > Z_PLY_A.length) {
+      const plyA = new Uint32Array(plyCount), plyB = new Uint32Array(plyCount);
+      plyA.set(Z_PLY_A); plyB.set(Z_PLY_B);
+      for (let i = Z_PLY_A.length; i < plyCount; i++) {
+        plyA[i] = rng32(); plyB[i] = rng32();
+      }
+      Z_PLY_A = plyA; Z_PLY_B = plyB;
+    }
   }
-  const Z_PLY_A = new Uint32Array(40), Z_PLY_B = new Uint32Array(40);
-  for (let i = 0; i < 40; i++) { Z_PLY_A[i] = rng32(); Z_PLY_B[i] = rng32(); }
+  ensureKeys(64, 40);
 
-  // Persistent transposition table: reused between solves, cleared per solve.
-  const TT_BITS = 20, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
+  // Persistent 2-way transposition table: two slots per bucket, with a
+  // generation counter so a fresh solve invalidates entries in O(1).
+  const TT_BITS = 19, TT_SIZE = 1 << (TT_BITS + 1), TT_MASK = (1 << TT_BITS) - 1;
   const ttKeyA = new Uint32Array(TT_SIZE);
   const ttKeyB = new Uint32Array(TT_SIZE);
   const ttVal = new Int16Array(TT_SIZE);
   const ttFlag = new Uint8Array(TT_SIZE); // 0 empty, 1 exact, 2 lower, 3 upper
   const ttMove = new Int16Array(TT_SIZE);
   const ttDepth = new Uint8Array(TT_SIZE);
+  const ttGen = new Uint8Array(TT_SIZE);
+  let curGen = 0;
 
   const RULE_ID = GAME_RULES.idByKey;
   const IS_SPATIAL = GAME_RULES.spatialById;
@@ -144,6 +174,7 @@ function createSolverCore() {
     const timeLimit = req.noTimeout ? Infinity : (req.timeLimitMs || 3500);
     const turnSeq = req.turnSeq;
     const totalPlies = turnSeq.length;
+    const MAX_PLY = Math.max(38, totalPlies + 1);
     const startPly = req.ply | 0;
 
     function prepHand(rawHand) {
@@ -199,6 +230,22 @@ function createSolverCore() {
     const startPMask = req.pMask | 0;
     const startCMask = req.cMask | 0;
 
+    ensureKeys(Math.max(pHand.length, cHand.length), MAX_PLY + 1);
+
+    // Seed the Zobrist key with all unplayed cards; make/unmake toggles them.
+    for (let i = 0; i < pHand.length; i++) {
+      if (startPMask & (1 << i)) {
+        zA = (zA ^ Z_PCARD_A[i]) >>> 0;
+        zB = (zB ^ Z_PCARD_B[i]) >>> 0;
+      }
+    }
+    for (let i = 0; i < cHand.length; i++) {
+      if (startCMask & (1 << i)) {
+        zA = (zA ^ Z_CCARD_A[i]) >>> 0;
+        zB = (zB ^ Z_CCARD_B[i]) >>> 0;
+      }
+    }
+
     if (startPly >= totalPlies) {
       return {
         valueForP: (req.pScore | 0) - (req.cScore | 0),
@@ -215,17 +262,70 @@ function createSolverCore() {
     }
 
     // Reuse is safe only while hands, turn sequence, and rules stay fixed.
+    // A fresh solve bumps the generation instead of clearing 1M TT slots.
     if (!req.reuseTT) {
-      ttFlag.fill(0);
-      ttDepth.fill(0);
-      ttMove.fill(-1);
+      if (curGen >= 254) {
+        ttGen.fill(0);
+        curGen = 1;
+      } else {
+        curGen++;
+      }
     }
 
     let nodes = 0;
     let ttHits = 0;
     let timedOut = false;
-    const killers = new Int32Array(76);
+    const killers = new Int32Array(MAX_PLY * 2);
     killers.fill(-1);
+    // History heuristic: [side * maxCards * C + cardIdx * C + cell]
+    const maxCards = Math.max(pHand.length, cHand.length, 1);
+    const history = new Int32Array(2 * maxCards * C);
+
+    function recordKiller(ply, mvCode) {
+      const k1 = ply * 2, k2 = k1 + 1;
+      if (killers[k1] !== mvCode) {
+        killers[k2] = killers[k1];
+        killers[k1] = mvCode;
+      }
+    }
+
+    function recordCutoff(isP, mvCode, depthRem) {
+      const ci = mvCode >> 6, cell = mvCode & 63;
+      if (ci >= maxCards || cell >= C) return;
+      const idx = ((isP ? 0 : 1) * maxCards + ci) * C + cell;
+      history[idx] += depthRem * depthRem;
+      if (history[idx] > 120000) {
+        for (let i = 0; i < history.length; i++) history[i] >>= 1;
+      }
+    }
+
+    function histOrder(histBase, ci, cell) {
+      return Math.min(10000, history[histBase + ci * C + cell] >> 4);
+    }
+
+    // timingRisk depends only on turnSeq and ply, so compute it once per solve.
+    const timingRiskByPly = Array.from({ length: MAX_PLY + 1 }, () => new Float32Array(2));
+    for (let p = 0; p < totalPlies; p++) {
+      const counts = [0, 0], relSums = [0, 0];
+      let opponentTotal = 0;
+      for (let f = p; f < totalPlies; f++) {
+        const side = turnSeq[f] === 'P' ? 0 : 1;
+        counts[side]++;
+        relSums[side] += f - p;
+        if (side === 1) opponentTotal++; // side 0's opponent is C
+      }
+      const opponentCount = [opponentTotal, counts[0]];
+      for (let side = 0; side < 2; side++) {
+        const oppChar = side === 0 ? 'C' : 'P';
+        let opponentBefore = 0;
+        for (let f = p; f < totalPlies; f++) {
+          if (turnSeq[f] === oppChar && (f - p) < relSums[side] / counts[side]) opponentBefore++;
+        }
+        if (counts[side] && opponentCount[side]) {
+          timingRiskByPly[p][side] = 0.2 * opponentBefore / opponentCount[side];
+        }
+      }
+    }
 
     // Helper: compute canonical empty cells under D4 symmetries preserving current board colors
     const symBuf = new Int32Array(8);
@@ -234,11 +334,13 @@ function createSolverCore() {
     function getActiveSyms(pMask, cMask) {
       let count = 0;
       symBuf[count++] = 0;
-      const hasAxisSpecificRule = pHand.some((card, i) => (pMask & (1 << i)) && (card.rid === 10 || card.rid === 11))
-        || cHand.some((card, i) => (cMask & (1 << i)) && (card.rid === 10 || card.rid === 11));
-      // Row/column rules depend on absolute coordinates, so D4 symmetry is unsafe for them.
-      if (hasAxisSpecificRule) return count;
-      for (let s = 1; s < 8; s++) {
+      const hasAxisSpecificRule = ((pMask & pAxisMask) | (cMask & cAxisMask)) !== 0;
+      // Transposing symmetries (1, 3, 6, 7) swap rows and columns, so they are
+      // unsafe while row_color / column_color cards remain; axis flips stay valid.
+      const first = hasAxisSpecificRule ? 0 : 1;
+      const last = hasAxisSpecificRule ? AXIS_SYMS.length : 8;
+      for (let i = first; i < last; i++) {
+        const s = hasAxisSpecificRule ? AXIS_SYMS[i] : i;
         let ok = isSymmetricMask(s, occLo, occHi);
         for (let k = 0; k < 5 && ok; k++) {
           if (cmLo[k] || cmHi[k]) ok = isSymmetricMask(s, cmLo[k], cmHi[k]);
@@ -296,11 +398,13 @@ function createSolverCore() {
         if (cMask & (1 << i)) remColor[cHand[i].color]++;
       }
 
+      // Bounds are expressed as multipliers of card.value so negative values
+      // stay admissible after the final min/max ordering.
       let maxUnique = activeUniqueCount;
       for (let k = 0; k < 5; k++) {
         if (!activeColorCounts[k] && remColor[k] > 0) maxUnique++;
       }
-
+      const emptyCnt = C - pop36(occLo, occHi);
       let pMin = 0, pMax = 0, cMin = 0, cMax = 0;
       for (let side = 0; side < 2; side++) {
         const hand = side === 0 ? pHand : cHand;
@@ -310,49 +414,39 @@ function createSolverCore() {
         for (let i = 0; i < hand.length; i++) {
           if (!(mask & (1 << i))) continue;
           const card = hand[i];
+          const self = card.color === card.target ? 1 : 0;
+          const tgtCount = activeColorCounts[card.target];
+          const tgtPotential = tgtCount + remColor[card.target];
           let lo = 0, hi = 0;
 
           switch (card.rid) {
             case 0: break;
-            case 1: lo = hi = card.value; break;
-            case 2:
-              lo = card.value * (activeColorCounts[card.target] + (card.color === card.target ? 1 : 0));
-              hi = card.value * (activeColorCounts[card.target] + remColor[card.target]);
+            case 1: lo = hi = 1; break;
+            // Board-wide rules depend on cards played before them, so their
+            // board counts can still grow by up to remColor[target].
+            case 2: lo = tgtCount + self; hi = tgtPotential; break;
+            case 6:
+              lo = activeUniqueCount + (activeColorCounts[card.color] ? 0 : 1);
+              hi = maxUnique;
               break;
-            case 3:
-              hi = card.value * Math.min(8, activeColorCounts[card.target] + remColor[card.target]);
-              break;
-            case 4:
-              hi = card.value * Math.min(4, activeColorCounts[card.target] + remColor[card.target]);
-              break;
-            case 5:
-              lo = card.value * (card.color === card.target ? 1 : 0);
-              hi = card.value * Math.min(11, activeColorCounts[card.target] + remColor[card.target]);
-              break;
-            case 6: {
-              lo = card.value * (activeUniqueCount + (activeColorCounts[card.color] ? 0 : 1));
-              hi = card.value * maxUnique;
-              break;
-            }
-            case 7: hi = card.value * 8; break;
-            case 8:
-              hi = (activeColorCounts[card.target] + remColor[card.target] - (card.color === card.target ? 1 : 0)) > 0
-                ? card.value : 0;
-              break;
-            case 9:
-              lo = -card.value * (activeColorCounts[card.target] + remColor[card.target]);
-              hi = -card.value * (activeColorCounts[card.target] + (card.color === card.target ? 1 : 0));
-              break;
+            case 9: lo = -tgtPotential; hi = -(tgtCount + self); break;
+            // Adjacency rules exclude the placed card itself from its neighborhood.
+            case 3: hi = Math.min(8, tgtPotential - self); break;
+            case 4: hi = Math.min(4, tgtPotential - self); break;
+            // The placed card itself occupies one empty square outside its ADJ8 ring.
+            case 7: hi = Math.min(8, emptyCnt - 1); break;
+            case 8: hi = tgtPotential - self > 0 ? 1 : 0; break;
+            case 5: lo = self; hi = Math.min(11, tgtPotential); break;
             case 10:
             case 11:
-              lo = card.value * (card.color === card.target ? 1 : 0);
-              hi = card.value * Math.min(6, activeColorCounts[card.target] + remColor[card.target]);
+              lo = self;
+              hi = Math.min(6, tgtPotential);
               break;
           }
 
-          if (lo > hi) { const tmp = lo; lo = hi; hi = tmp; }
-          sideMin += lo;
-          sideMax += hi;
+          const sLo = card.value * lo, sHi = card.value * hi;
+          sideMin += sLo < sHi ? sLo : sHi;
+          sideMax += sLo < sHi ? sHi : sLo;
         }
 
         if (side === 0) { pMin = sideMin; pMax = sideMax; }
@@ -368,30 +462,23 @@ function createSolverCore() {
       }
     }
 
-    function hashState(ply, pMask, cMask) {
-      const a = (zA ^ Z_PLY_A[ply] ^ Z_PMASK_A[pMask & 255] ^ Z_CMASK_A[cMask & 255]) >>> 0;
-      const b = (zB ^ Z_PLY_B[ply] ^ Z_PMASK_B[pMask & 255] ^ Z_CMASK_B[cMask & 255]) >>> 0;
-      return [a, b];
-    }
-
-    // Pre-allocated per-ply move buffers (max 36*8 = 288 moves per ply)
-    const MAX_PLY = 38;
+    // Pre-allocated per-ply move buffers (at most 36 cells × cards in the larger hand)
+    const MAX_MOVES = C * Math.max(pHand.length, cHand.length, 1);
+    const totalCards = pHand.length + cHand.length;
     const cellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(C));
-    const mvCardBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(288));
-    const mvCellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(288));
-    const mvPtsBufs = Array.from({ length: MAX_PLY }, () => new Int16Array(288));
-    const mvOrdBufs = Array.from({ length: MAX_PLY }, () => new Int32Array(288));
+    const mvCardBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(MAX_MOVES));
+    const mvCellBufs = Array.from({ length: MAX_PLY }, () => new Uint8Array(MAX_MOVES));
+    const mvPtsBufs = Array.from({ length: MAX_PLY }, () => new Int16Array(MAX_MOVES));
+    const mvOrdBufs = Array.from({ length: MAX_PLY }, () => new Int32Array(MAX_MOVES));
     const frontierScratch = Array.from({ length: MAX_PLY }, () => ({
-      cards: new Array(16),
-      sides: new Uint8Array(16),
-      values: new Int32Array(16),
-      best: new Int32Array(16),
-      second: new Int32Array(16),
-      bestCell: new Int8Array(16),
+      cards: new Array(totalCards),
+      sides: new Uint8Array(totalCards),
+      values: new Int32Array(totalCards),
+      best: new Int32Array(totalCards),
+      second: new Int32Array(totalCards),
+      bestCell: new Int8Array(totalCards),
       claims: new Uint8Array(C),
       colorCounts: new Uint8Array(5),
-      turnCounts: new Uint8Array(2),
-      turnSums: new Uint8Array(2),
       timingRisk: new Float32Array(2)
     }));
 
@@ -454,11 +541,11 @@ function createSolverCore() {
         bestCell: bestCells,
         claims
       } = scratch;
-      const { colorCounts, turnCounts, turnSums, timingRisk } = scratch;
+      const { colorCounts, timingRisk } = scratch;
+      const riskRow = timingRiskByPly[ply];
+      timingRisk[0] = riskRow[0];
+      timingRisk[1] = riskRow[1];
       colorCounts.fill(0);
-      turnCounts.fill(0);
-      turnSums.fill(0);
-      timingRisk.fill(0);
       claims.fill(0);
       let count = 0;
       let remainingColorMask = 0;
@@ -488,31 +575,10 @@ function createSolverCore() {
         }
       }
 
-      let firstEmpty = -1;
-      for (let cell = 0; cell < C; cell++) {
-        if (!(cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18))))) {
-          firstEmpty = cell;
-          break;
-        }
-      }
-
-      for (let futurePly = ply; futurePly < totalPlies; futurePly++) {
-        const side = turnSeq[futurePly] === 'P' ? 0 : 1;
-        turnCounts[side]++;
-        turnSums[side] += futurePly - ply;
-      }
-      for (let side = 0; side < 2; side++) {
-        if (!turnCounts[side] || !turnCounts[1 - side]) continue;
-        const averagePosition = turnSums[side] / turnCounts[side];
-        let opponentBefore = 0, opponentTotal = 0;
-        for (let futurePly = ply; futurePly < totalPlies; futurePly++) {
-          if (turnSeq[futurePly] === (side === 0 ? 'C' : 'P')) {
-            opponentTotal++;
-            if (futurePly - ply < averagePosition) opponentBefore++;
-          }
-        }
-        timingRisk[side] = 0.2 * opponentBefore / opponentTotal;
-      }
+      const eLo0 = (~occLo) & M18;
+      const eHi0 = (~occHi) & M18;
+      const firstEmpty = eLo0 ? (31 - Math.clz32(eLo0 & -eLo0))
+        : (eHi0 ? 18 + (31 - Math.clz32(eHi0 & -eHi0)) : -1);
 
       for (let i = 0; i < count; i++) {
         const card = cards[i];
@@ -545,16 +611,23 @@ function createSolverCore() {
         }
 
         let best = -INF, second = -INF, bestCell = -1;
-        for (let cell = 0; cell < C; cell++) {
-          if (cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18)))) continue;
+        let eLo = (~occLo) & M18;
+        while (eLo) {
+          const lsb = eLo & -eLo;
+          eLo ^= lsb;
+          const cell = 31 - Math.clz32(lsb);
           const score = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
-          if (score > best) {
-            second = best;
-            best = score;
-            bestCell = cell;
-          } else if (score > second) {
-            second = score;
-          }
+          if (score > best) { second = best; best = score; bestCell = cell; }
+          else if (score > second) { second = score; }
+        }
+        let eHi = (~occHi) & M18;
+        while (eHi) {
+          const lsb = eHi & -eHi;
+          eHi ^= lsb;
+          const cell = 18 + (31 - Math.clz32(lsb));
+          const score = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+          if (score > best) { second = best; best = score; bestCell = cell; }
+          else if (score > second) { second = score; }
         }
         if (bestCell >= 0) claims[bestCell]++;
         bestCells[i] = bestCell;
@@ -578,14 +651,231 @@ function createSolverCore() {
       return turnSeq[ply] === 'P' ? pPotential - cPotential : cPotential - pPotential;
     }
 
+    // Locate the matching way, an unused way, or the shallowest replacement.
+    function findTTSlot(hA, hB) {
+      const base = ((hA ^ hB) & TT_MASK) << 1;
+      const s0 = base, s1 = base + 1;
+      const g0 = ttGen[s0], g1 = ttGen[s1];
+      const m0 = g0 === curGen && ttKeyA[s0] === hA && ttKeyB[s0] === hB;
+      const m1 = g1 === curGen && ttKeyA[s1] === hA && ttKeyB[s1] === hB;
+      if (m0 && m1) return ttDepth[s0] >= ttDepth[s1] ? s0 : s1;
+      if (m0) return s0;
+      if (m1) return s1;
+      if (g0 !== curGen) return s0;
+      if (g1 !== curGen) return s1;
+      return ttDepth[s0] <= ttDepth[s1] ? s0 : s1;
+    }
+
     function storeTT(slot, hA, hB, value, flag, move, depthRem) {
-      if (ttFlag[slot] !== 0 && depthRem < ttDepth[slot]) return;
+      // Only prefer a deeper entry for the same position; a different colliding
+      // position must be able to replace deep stale entries (notably under reuseTT).
+      if (ttGen[slot] === curGen && ttKeyA[slot] === hA && ttKeyB[slot] === hB
+        && depthRem < ttDepth[slot]) return;
       ttKeyA[slot] = hA;
       ttKeyB[slot] = hB;
       ttVal[slot] = value;
       ttFlag[slot] = flag;
       ttMove[slot] = move;
       ttDepth[slot] = depthRem;
+      ttGen[slot] = curGen;
+    }
+
+    // Make one move at the penultimate ply and score it directly with evalLeaf.
+    function evalTwoPlyChild(ply, isP, sameNext, ci, cell, pts, nextPMask, nextCMask) {
+      const col = (isP ? pHand : cHand)[ci].color;
+      const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+      cmLo[col] |= bLo; cmHi[col] |= bHi;
+      occLo |= bLo; occHi |= bHi;
+      if (activeColorCounts[col] === 0) activeUniqueCount++;
+      activeColorCounts[col]++;
+      const cardKeyA = isP ? Z_PCARD_A[ci] : Z_CCARD_A[ci];
+      const cardKeyB = isP ? Z_PCARD_B[ci] : Z_CCARD_B[ci];
+      zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+      zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+
+      nodes++;
+      const leaf = evalLeaf(ply + 1, nextPMask, nextCMask, null);
+      const val = sameNext ? pts + leaf : pts - leaf;
+
+      cmLo[col] &= ~bLo; cmHi[col] &= ~bHi;
+      occLo &= ~bLo; occHi &= ~bHi;
+      activeColorCounts[col]--;
+      if (activeColorCounts[col] === 0) activeUniqueCount--;
+      zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+      zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+      return timedOut ? null : val;
+    }
+
+    // Dedicated exact 2-ply solver: the penultimate ply is the widest layer of
+    // the tree, so call evalLeaf on each child directly without recursion.
+    function evalTwoPly(ply, pMask, cMask, alpha, beta) {
+      nodes++;
+      if ((nodes & 4095) === 0 && performance.now() - t0 > timeLimit) {
+        timedOut = true;
+        return 0;
+      }
+      const isP = turnSeq[ply] === 'P';
+      const hand = isP ? pHand : cHand;
+      const mask = isP ? pMask : cMask;
+      const sameNext = turnSeq[ply + 1] === turnSeq[ply];
+      const depthRem = 2;
+      let origAlpha = alpha;
+
+      // Cheap exact bounds often cut off an entire 2-ply subtree before move generation.
+      remainingExactBounds(ply, pMask, cMask);
+      const boundLo = boundsScratch.lo, boundHi = boundsScratch.hi;
+      if (boundHi <= alpha) return boundHi;
+      if (boundLo >= beta) return boundLo;
+      if (boundLo > alpha) alpha = boundLo;
+      if (boundHi < beta) beta = boundHi;
+      origAlpha = alpha;
+
+      const hA = (zA ^ Z_PLY_A[ply]) >>> 0;
+      const hB = (zB ^ Z_PLY_B[ply]) >>> 0;
+      const slot = findTTSlot(hA, hB);
+      let ttBestMv = -1;
+      if (ttGen[slot] === curGen && ttKeyA[slot] === hA && ttKeyB[slot] === hB) {
+        ttHits++;
+        ttBestMv = ttMove[slot];
+        const fl = ttFlag[slot], tv = ttVal[slot];
+        if (fl === 1 && ttDepth[slot] >= depthRem) return tv;
+        if (fl === 2) { if (tv > alpha) alpha = tv; }
+        else if (fl === 3) { if (tv < beta) beta = tv; }
+        if (alpha >= beta) return tv;
+      }
+
+      let bestVal = -INF, bestMv = -1;
+      // Try the TT move before generating any other moves.
+      if (ttBestMv >= 0) {
+        const tci = ttBestMv >> 6, tcell = ttBestMv & 63;
+        if (tci < hand.length && tcell < C && (mask & (1 << tci))
+          && !(tcell < 18 ? (occLo & BIT_LO[tcell]) : (occHi & BIT_HI[tcell]))) {
+          const card = hand[tci];
+          const pts = evalRule(card.rid, card.color, card.value, card.target, tcell, cmLo, cmHi, occLo, occHi);
+          const val = evalTwoPlyChild(
+            ply, isP, sameNext, tci, tcell, pts,
+            isP ? (pMask & ~(1 << tci)) : pMask,
+            isP ? cMask : (cMask & ~(1 << tci))
+          );
+          if (val === null) return 0;
+          bestVal = val;
+          bestMv = ttBestMv;
+          if (bestVal > alpha) alpha = bestVal;
+          if (alpha >= beta) {
+            recordKiller(ply, bestMv);
+            recordCutoff(isP, bestMv, depthRem);
+            storeTT(findTTSlot(hA, hB), hA, hB, bestVal, 2, bestMv, depthRem);
+            return bestVal;
+          }
+        }
+      }
+
+      const cells = cellBufs[ply];
+      let nCells = 0;
+      if (!hasAnySpatialRemaining(pMask, cMask)) {
+        for (let i = 0; i < C; i++) {
+          if (!(i < 18 ? (occLo & (1 << i)) : (occHi & (1 << (i - 18))))) { cells[0] = i; nCells = 1; break; }
+        }
+      } else {
+        nCells = getCanonicalEmptyCells(cells, pMask, cMask);
+      }
+
+      const mvCard = mvCardBufs[ply];
+      const mvCell = mvCellBufs[ply];
+      const mvPts = mvPtsBufs[ply];
+      const mvOrd = mvOrdBufs[ply];
+      const k1 = killers[ply * 2], k2 = killers[ply * 2 + 1];
+      const histBase = (isP ? 0 : 1) * maxCards * C;
+      let nMoves = 0, seenGroups = 0;
+
+      for (let ci = 0; ci < hand.length; ci++) {
+        if (!(mask & (1 << ci))) continue;
+        const card = hand[ci];
+        if (seenGroups & card.groupBit) continue;
+        seenGroups |= card.groupBit;
+
+        const nextHasSpatial = (((isP ? (pMask & ~(1 << ci)) : pMask) & pSpatialMask)
+          | ((isP ? cMask : (cMask & ~(1 << ci))) & cSpatialMask)) !== 0;
+
+        if (!nextHasSpatial) {
+          let bestCell = nCells ? cells[0] : -1;
+          let bestPts = bestCell >= 0
+            ? evalRule(card.rid, card.color, card.value, card.target, bestCell, cmLo, cmHi, occLo, occHi)
+            : 0;
+          if (bestCell >= 0 && IS_SPATIAL[card.rid]) {
+            for (let k = 1; k < nCells; k++) {
+              const cell = cells[k];
+              const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+              if (pts > bestPts) { bestPts = pts; bestCell = cell; }
+            }
+          }
+          if (bestCell >= 0) {
+            const mvCode = (ci << 6) | bestCell;
+            if (bestMv === mvCode) continue;
+            mvCard[nMoves] = ci;
+            mvCell[nMoves] = bestCell;
+            mvPts[nMoves] = bestPts;
+            mvOrd[nMoves] = bestPts * 16 + histOrder(histBase, ci, bestCell)
+              + (mvCode === k1 ? 50000 : (mvCode === k2 ? 40000 : 0));
+            nMoves++;
+          }
+          continue;
+        }
+
+        for (let k = 0; k < nCells; k++) {
+          const cell = cells[k];
+          const mvCode = (ci << 6) | cell;
+          if (bestMv === mvCode) continue;
+          const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+          mvCard[nMoves] = ci;
+          mvCell[nMoves] = cell;
+          mvPts[nMoves] = pts;
+          let ord = pts * 16 + histOrder(histBase, ci, cell);
+          if (mvCode === k1) ord += 50000;
+          else if (mvCode === k2) ord += 40000;
+          else if ((occLo & ADJ8_LO[cell]) || (occHi & ADJ8_HI[cell])) ord += 4;
+          mvOrd[nMoves] = ord;
+          nMoves++;
+        }
+      }
+
+      if (nMoves === 0) {
+        storeTT(findTTSlot(hA, hB), hA, hB, bestVal === -INF ? 0 : bestVal, 1, bestMv, depthRem);
+        return bestVal === -INF ? 0 : bestVal;
+      }
+
+      for (let m = 0; m < nMoves; m++) {
+        let bestIdx = m, bestOrd = mvOrd[m];
+        for (let j = m + 1; j < nMoves; j++) {
+          if (mvOrd[j] > bestOrd) { bestOrd = mvOrd[j]; bestIdx = j; }
+        }
+        if (bestIdx !== m) {
+          let tmp = mvCard[m]; mvCard[m] = mvCard[bestIdx]; mvCard[bestIdx] = tmp;
+          tmp = mvCell[m]; mvCell[m] = mvCell[bestIdx]; mvCell[bestIdx] = tmp;
+          tmp = mvPts[m]; mvPts[m] = mvPts[bestIdx]; mvPts[bestIdx] = tmp;
+          tmp = mvOrd[m]; mvOrd[m] = mvOrd[bestIdx]; mvOrd[bestIdx] = tmp;
+        }
+        const ci = mvCard[m], cell = mvCell[m], pts = mvPts[m];
+        const val = evalTwoPlyChild(
+          ply, isP, sameNext, ci, cell, pts,
+          isP ? (pMask & ~(1 << ci)) : pMask,
+          isP ? cMask : (cMask & ~(1 << ci))
+        );
+        if (val === null) return 0;
+        if (val > bestVal) { bestVal = val; bestMv = (ci << 6) | cell; }
+        if (bestVal > alpha) alpha = bestVal;
+        if (alpha >= beta) {
+          recordKiller(ply, bestMv);
+          recordCutoff(isP, bestMv, depthRem);
+          break;
+        }
+      }
+
+      let flag = 1;
+      if (bestVal <= origAlpha) flag = 3;
+      else if (bestVal >= beta) flag = 2;
+      storeTT(findTTSlot(hA, hB), hA, hB, bestVal, flag, bestMv, depthRem);
+      return bestVal;
     }
 
     function negamax(ply, pMask, cMask, alpha, beta, depthRem) {
@@ -596,27 +886,33 @@ function createSolverCore() {
       }
       if (ply >= totalPlies) return 0;
 
-      // Fast exact leaf
+      // Fast exact leaf / dedicated exact 2-ply solver
       if (ply === totalPlies - 1) {
         return evalLeaf(ply, pMask, cMask, null);
+      }
+      if (ply === totalPlies - 2) {
+        return evalTwoPly(ply, pMask, cMask, alpha, beta);
       }
 
       // Exact admissible bounds at full remaining depth. These bounds are deliberately
       // conservative; shallow/heuristic searches never invoke this cutoff.
+      let origAlpha = alpha;
       if (depthRem >= totalPlies - ply) {
         remainingExactBounds(ply, pMask, cMask);
         const boundLo = boundsScratch.lo, boundHi = boundsScratch.hi;
         if (boundHi <= alpha) return boundHi;
         if (boundLo >= beta) return boundLo;
+        // The exact value is guaranteed within [boundLo, boundHi], so tighten the window.
+        if (boundLo > alpha) alpha = boundLo;
+        if (boundHi < beta) beta = boundHi;
+        origAlpha = alpha;
       }
-
-      const origAlpha = alpha;
-      const hA = (zA ^ Z_PLY_A[ply] ^ Z_PMASK_A[pMask & 255] ^ Z_CMASK_A[cMask & 255]) >>> 0;
-      const hB = (zB ^ Z_PLY_B[ply] ^ Z_PMASK_B[pMask & 255] ^ Z_CMASK_B[cMask & 255]) >>> 0;
-      const slot = (hA ^ hB) & TT_MASK;
+      const hA = (zA ^ Z_PLY_A[ply]) >>> 0;
+      const hB = (zB ^ Z_PLY_B[ply]) >>> 0;
+      const slot = findTTSlot(hA, hB);
       let ttBestMv = -1;
 
-      if (ttFlag[slot] !== 0 && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttDepth[slot] >= depthRem) {
+      if (ttGen[slot] === curGen && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttDepth[slot] >= depthRem) {
         ttHits++;
         const fl = ttFlag[slot];
         const tv = ttVal[slot];
@@ -625,7 +921,7 @@ function createSolverCore() {
         if (fl === 2) { if (tv > alpha) alpha = tv; }
         else if (fl === 3) { if (tv < beta) beta = tv; }
         if (alpha >= beta) return tv;
-      } else if (ttFlag[slot] !== 0 && ttKeyA[slot] === hA && ttKeyB[slot] === hB) {
+      } else if (ttGen[slot] === curGen && ttKeyA[slot] === hA && ttKeyB[slot] === hB) {
         ttBestMv = ttMove[slot];
       }
 
@@ -651,8 +947,10 @@ function createSolverCore() {
           occLo |= bLo; occHi |= bHi;
           if (activeColorCounts[col] === 0) activeUniqueCount++;
           activeColorCounts[col]++;
-          zA = (zA ^ Z_CELL_A[ttCell * 5 + col]) >>> 0;
-          zB = (zB ^ Z_CELL_B[ttCell * 5 + col]) >>> 0;
+          const cardKeyA = isP ? Z_PCARD_A[ttCi] : Z_CCARD_A[ttCi];
+          const cardKeyB = isP ? Z_PCARD_B[ttCi] : Z_CCARD_B[ttCi];
+          zA = (zA ^ Z_CELL_A[ttCell * 5 + col] ^ cardKeyA) >>> 0;
+          zB = (zB ^ Z_CELL_B[ttCell * 5 + col] ^ cardKeyB) >>> 0;
 
           const nextPMask = isP ? (pMask & ~(1 << ttCi)) : pMask;
           const nextCMask = isP ? cMask : (cMask & ~(1 << ttCi));
@@ -664,20 +962,17 @@ function createSolverCore() {
           occLo &= ~bLo; occHi &= ~bHi;
           activeColorCounts[col]--;
           if (activeColorCounts[col] === 0) activeUniqueCount--;
-          zA = (zA ^ Z_CELL_A[ttCell * 5 + col]) >>> 0;
-          zB = (zB ^ Z_CELL_B[ttCell * 5 + col]) >>> 0;
+          zA = (zA ^ Z_CELL_A[ttCell * 5 + col] ^ cardKeyA) >>> 0;
+          zB = (zB ^ Z_CELL_B[ttCell * 5 + col] ^ cardKeyB) >>> 0;
 
           if (timedOut) return 0;
           bestVal = val;
           bestMv = ttBestMv;
           if (bestVal > alpha) alpha = bestVal;
           if (alpha >= beta) {
-            const k1 = ply * 2, k2 = k1 + 1;
-            if (killers[k1] !== bestMv) {
-              killers[k2] = killers[k1];
-              killers[k1] = bestMv;
-            }
-            storeTT(slot, hA, hB, bestVal, 2, bestMv, depthRem);
+            recordKiller(ply, bestMv);
+            recordCutoff(isP, bestMv, depthRem);
+            storeTT(findTTSlot(hA, hB), hA, hB, bestVal, 2, bestMv, depthRem);
             return bestVal;
           }
         }
@@ -699,6 +994,8 @@ function createSolverCore() {
       const mvCell = mvCellBufs[ply];
       const mvPts = mvPtsBufs[ply];
       const mvOrd = mvOrdBufs[ply];
+      const k1 = killers[ply * 2], k2 = killers[ply * 2 + 1];
+      const histBase = (isP ? 0 : 1) * maxCards * C;
       let nMoves = 0;
       let seenGroups = 0;
 
@@ -730,9 +1027,8 @@ function createSolverCore() {
             mvCard[nMoves] = ci;
             mvCell[nMoves] = bestCell;
             mvPts[nMoves] = bestPts;
-            const k1 = killers[ply * 2], k2 = killers[ply * 2 + 1];
-            mvOrd[nMoves] = bestPts * 16 +
-              (mvCode === ttBestMv ? 100000 : (mvCode === k1 ? 50000 : (mvCode === k2 ? 40000 : 0)));
+            mvOrd[nMoves] = bestPts * 16 + histOrder(histBase, ci, bestCell) +
+              (mvCode === k1 ? 50000 : (mvCode === k2 ? 40000 : 0));
             nMoves++;
           }
           continue;
@@ -743,14 +1039,12 @@ function createSolverCore() {
           const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
           const mvCode = (ci << 6) | cell;
           if (triedTT && mvCode === ttBestMv) continue;
-          const k1 = killers[ply * 2], k2 = killers[ply * 2 + 1];
           mvCard[nMoves] = ci;
           mvCell[nMoves] = cell;
           mvPts[nMoves] = pts;
-          // Move ordering: TT best move first, then immediate points + proximity to occupied tiles
-          let ord = pts * 16;
-          if (mvCode === ttBestMv) ord += 100000;
-          else if (mvCode === k1) ord += 50000;
+          // Move ordering: immediate points, history, killers, proximity to occupied tiles
+          let ord = pts * 16 + histOrder(histBase, ci, cell);
+          if (mvCode === k1) ord += 50000;
           else if (mvCode === k2) ord += 40000;
           else if ((occLo & ADJ8_LO[cell]) || (occHi & ADJ8_HI[cell])) ord += 4;
           mvOrd[nMoves] = ord;
@@ -782,8 +1076,10 @@ function createSolverCore() {
         occLo |= bLo; occHi |= bHi;
         if (activeColorCounts[col] === 0) activeUniqueCount++;
         activeColorCounts[col]++;
-        zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
-        zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+        const cardKeyA = isP ? Z_PCARD_A[ci] : Z_CCARD_A[ci];
+        const cardKeyB = isP ? Z_PCARD_B[ci] : Z_CCARD_B[ci];
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
 
         const nextPMask = isP ? (pMask & ~(1 << ci)) : pMask;
         const nextCMask = isP ? cMask : (cMask & ~(1 << ci));
@@ -812,8 +1108,8 @@ function createSolverCore() {
         occLo &= ~bLo; occHi &= ~bHi;
         activeColorCounts[col]--;
         if (activeColorCounts[col] === 0) activeUniqueCount--;
-        zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
-        zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
 
         if (timedOut) return 0;
 
@@ -823,11 +1119,8 @@ function createSolverCore() {
         }
         if (bestVal > alpha) alpha = bestVal;
         if (alpha >= beta) {
-          const k1 = ply * 2, k2 = ply * 2 + 1;
-          if (killers[k1] !== bestMv) {
-            killers[k2] = killers[k1];
-            killers[k1] = bestMv;
-          }
+          recordKiller(ply, bestMv);
+          recordCutoff(isP, bestMv, depthRem);
           break;
         }
       }
@@ -836,7 +1129,7 @@ function createSolverCore() {
       let flag = 1;
       if (bestVal <= origAlpha) flag = 3;
       else if (bestVal >= beta) flag = 2;
-      storeTT(slot, hA, hB, bestVal, flag, bestMv, depthRem);
+      storeTT(findTTSlot(hA, hB), hA, hB, bestVal, flag, bestMv, depthRem);
 
       return bestVal;
     }
@@ -917,14 +1210,16 @@ function createSolverCore() {
         occLo |= bLo; occHi |= bHi;
         if (activeColorCounts[col] === 0) activeUniqueCount++;
         activeColorCounts[col]++;
-        zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
-        zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+        const cardKeyA = isRootP ? Z_PCARD_A[ci] : Z_CCARD_A[ci];
+        const cardKeyB = isRootP ? Z_PCARD_B[ci] : Z_CCARD_B[ci];
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
 
         const nextPMask = isRootP ? (startPMask & ~(1 << ci)) : startPMask;
         const nextCMask = isRootP ? startCMask : (startCMask & ~(1 << ci));
         let val = pts;
         if (startPly + 1 < totalPlies && d > 1) {
-          if (wantAllCands && m < 10) {
+          if (wantAllCands && m < 12) {
             val = rootSameNext
               ? pts + negamax(startPly + 1, nextPMask, nextCMask, -INF - pts, INF - pts, d - 1)
               : pts - negamax(startPly + 1, nextPMask, nextCMask, -(INF - pts), -(-INF - pts), d - 1);
@@ -951,8 +1246,8 @@ function createSolverCore() {
         occLo &= ~bLo; occHi &= ~bHi;
         activeColorCounts[col]--;
         if (activeColorCounts[col] === 0) activeUniqueCount--;
-        zA = (zA ^ Z_CELL_A[cell * 5 + col]) >>> 0;
-        zB = (zB ^ Z_CELL_B[cell * 5 + col]) >>> 0;
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
         if (timedOut) return null;
 
         iterResults.push({ cardIdx: ci, cell, pts, val });
@@ -990,13 +1285,20 @@ function createSolverCore() {
       const nodesBeforeDepth = nodes;
       const wantAllCands = !!req.wantCandidates && d === maxRemDepth;
       const useAspiration = !wantAllCands && d > startDepth && maxRemDepth > 3;
-      let alpha = useAspiration ? bestRootVal - 4 : -INF;
-      let beta = useAspiration ? bestRootVal + 4 : INF;
-      let pass = searchRootPass(d, alpha, beta, wantAllCands);
-      if (pass && useAspiration && (pass.dBestVal <= alpha || pass.dBestVal >= beta)) {
-        alpha = -INF;
-        beta = INF;
-        pass = searchRootPass(d, alpha, beta, wantAllCands);
+      let pass;
+      if (useAspiration) {
+        for (const delta of [4, 12, 32]) {
+          const alpha = bestRootVal - delta;
+          const beta = bestRootVal + delta;
+          pass = searchRootPass(d, alpha, beta, false);
+          if (!pass || (pass.dBestVal > alpha && pass.dBestVal < beta)) break;
+        }
+        if (pass && (pass.dBestVal <= bestRootVal - 32 || pass.dBestVal >= bestRootVal + 32)) {
+          timedOut = false;
+          pass = searchRootPass(d, -INF, INF, false);
+        }
+      } else {
+        pass = searchRootPass(d, -INF, INF, wantAllCands);
       }
       depthStats.push({ depth: d, nodes: nodes - nodesBeforeDepth, completed: !!pass });
       if (!pass) break;
@@ -1011,7 +1313,175 @@ function createSolverCore() {
       }
     }
 
-    // Extract complete Principal Variation (with warm-TT fallback search if any node missed TT)
+    // PVS null-window probes leave fail-low root moves with bounded val, so
+    // re-search every reported candidate with a full window to make the
+    // inspector's finalDiffP exact (and confirm the best move).
+    if (req.wantCandidates && completedDepth === maxRemDepth && lastCandidates.length) {
+      timedOut = false;
+      const exactCandidates = [];
+      const nExact = Math.min(12, lastCandidates.length);
+      for (let k = 0; k < nExact; k++) {
+        const cand = lastCandidates[k];
+        const ci = cand.cardIdx, cell = cand.cell, pts = cand.pts;
+        const col = rootHand[ci].color;
+        const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+        cmLo[col] |= bLo; cmHi[col] |= bHi;
+        occLo |= bLo; occHi |= bHi;
+        if (activeColorCounts[col] === 0) activeUniqueCount++;
+        activeColorCounts[col]++;
+        const cardKeyA = isRootP ? Z_PCARD_A[ci] : Z_CCARD_A[ci];
+        const cardKeyB = isRootP ? Z_PCARD_B[ci] : Z_CCARD_B[ci];
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+
+        const nextPMask = isRootP ? (startPMask & ~(1 << ci)) : startPMask;
+        const nextCMask = isRootP ? startCMask : (startCMask & ~(1 << ci));
+        let val = pts;
+        if (startPly + 1 < totalPlies && maxRemDepth > 1) {
+          val = rootSameNext
+            ? pts + negamax(startPly + 1, nextPMask, nextCMask, -INF - pts, INF - pts, maxRemDepth - 1)
+            : pts - negamax(startPly + 1, nextPMask, nextCMask, -(INF - pts), -(-INF - pts), maxRemDepth - 1);
+        }
+
+        cmLo[col] &= ~bLo; cmHi[col] &= ~bHi;
+        occLo &= ~bLo; occHi &= ~bHi;
+        activeColorCounts[col]--;
+        if (activeColorCounts[col] === 0) activeUniqueCount--;
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+        if (timedOut) break;
+        exactCandidates.push({ ...cand, val });
+      }
+      if (exactCandidates.length === nExact) {
+        exactCandidates.sort((a, b) => b.val - a.val || b.pts - a.pts);
+        lastCandidates = exactCandidates;
+        for (let i = 0; i < exactCandidates.length; i++) {
+          for (let j = 0; j < rootMoves.length; j++) {
+            if (rootMoves[j].cardIdx === exactCandidates[i].cardIdx && rootMoves[j].cell === exactCandidates[i].cell) {
+              rootMoves[j] = { ...exactCandidates[i], ord: exactCandidates[i].val };
+              break;
+            }
+          }
+        }
+        if (exactCandidates[0].val > bestRootVal) {
+          bestRootVal = exactCandidates[0].val;
+          bestRootMove = exactCandidates[0];
+        }
+        if (typeof onProgress === 'function') {
+          onProgress({
+            depth: maxRemDepth,
+            maxDepth: maxRemDepth,
+            searchedMoves: rootMoves.length,
+            totalMoves: rootMoves.length,
+            candidates: exactCandidates.map(candidate => ({
+              cardIdx: candidate.cardIdx,
+              cell: candidate.cell,
+              pts: candidate.pts,
+              finalDiffP: curDiffP + (isRootP ? candidate.val : -candidate.val)
+            }))
+          });
+        }
+      }
+    }
+
+    // Recover the best move at a PV node. A TT hit is used when exact and legal;
+    // otherwise search directly so bound flags, stale slots, or early bound
+    // cutoffs (which store no TT entry) cannot silently truncate the PV.
+    function recoverPVMove(ply, pMask, cMask, depthRem) {
+      const isP = turnSeq[ply] === 'P';
+      const hand = isP ? pHand : cHand;
+      const mask = isP ? pMask : cMask;
+      const sameNext = (ply + 1 < totalPlies) && (turnSeq[ply + 1] === turnSeq[ply]);
+
+      const hA = (zA ^ Z_PLY_A[ply]) >>> 0;
+      const hB = (zB ^ Z_PLY_B[ply]) >>> 0;
+      const validTTMove = () => {
+        const slot = findTTSlot(hA, hB);
+        if (ttGen[slot] !== curGen || ttFlag[slot] !== 1 || ttKeyA[slot] !== hA || ttKeyB[slot] !== hB || ttMove[slot] < 0) {
+          return null;
+        }
+        const tci = ttMove[slot] >> 6, tcell = ttMove[slot] & 63;
+        if (tci < hand.length && (mask & (1 << tci)) && tcell < C
+          && !(tcell < 18 ? (occLo & BIT_LO[tcell]) : (occHi & BIT_HI[tcell]))) {
+          return { cardIdx: tci, cell: tcell };
+        }
+        return null;
+      };
+      let fromTT = validTTMove();
+      if (fromTT) return fromTT;
+
+      // Warm the TT with a full-window search; it usually supplies this node's
+      // exact best move without enumerating moves again.
+      negamax(ply, pMask, cMask, -INF, INF, depthRem);
+      fromTT = validTTMove();
+      if (fromTT) return fromTT;
+      if (timedOut) return null;
+
+      // Fallback for nodes that store no TT entry (e.g. exact bound cutoffs).
+      function scoreChild(ci, cell, pts) {
+        const col = hand[ci].color;
+        const bLo = BIT_LO[cell], bHi = BIT_HI[cell];
+        cmLo[col] |= bLo; cmHi[col] |= bHi;
+        occLo |= bLo; occHi |= bHi;
+        if (activeColorCounts[col] === 0) activeUniqueCount++;
+        activeColorCounts[col]++;
+        const cardKeyA = isP ? Z_PCARD_A[ci] : Z_CCARD_A[ci];
+        const cardKeyB = isP ? Z_PCARD_B[ci] : Z_CCARD_B[ci];
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+
+        const nextPMask = isP ? (pMask & ~(1 << ci)) : pMask;
+        const nextCMask = isP ? cMask : (cMask & ~(1 << ci));
+        let val;
+        if (ply + 1 === totalPlies - 1) {
+          const leaf = evalLeaf(ply + 1, nextPMask, nextCMask, null);
+          val = sameNext ? pts + leaf : pts - leaf;
+        } else {
+          val = sameNext
+            ? pts + negamax(ply + 1, nextPMask, nextCMask, -INF - pts, INF - pts, depthRem - 1)
+            : pts - negamax(ply + 1, nextPMask, nextCMask, -(INF - pts), INF + pts, depthRem - 1);
+        }
+
+        cmLo[col] &= ~bLo; cmHi[col] &= ~bHi;
+        occLo &= ~bLo; occHi &= ~bHi;
+        activeColorCounts[col]--;
+        if (activeColorCounts[col] === 0) activeUniqueCount--;
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
+        return timedOut ? null : val;
+      }
+
+      let bestVal = -INF, bestMv = null, seenGroups = 0;
+      for (let ci = 0; ci < hand.length; ci++) {
+        if (!(mask & (1 << ci))) continue;
+        const card = hand[ci];
+        if (seenGroups & card.groupBit) continue;
+        seenGroups |= card.groupBit;
+        let eLo = (~occLo) & M18;
+        while (eLo) {
+          const lsb = eLo & -eLo;
+          const cell = 31 - Math.clz32(lsb);
+          eLo ^= lsb;
+          const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+          const val = scoreChild(ci, cell, pts);
+          if (val === null) return bestMv;
+          if (!bestMv || val > bestVal) { bestVal = val; bestMv = { cardIdx: ci, cell }; }
+        }
+        let eHi = (~occHi) & M18;
+        while (eHi) {
+          const lsb = eHi & -eHi;
+          const cell = 18 + (31 - Math.clz32(lsb));
+          eHi ^= lsb;
+          const pts = evalRule(card.rid, card.color, card.value, card.target, cell, cmLo, cmHi, occLo, occHi);
+          const val = scoreChild(ci, cell, pts);
+          if (val === null) return bestMv;
+          if (!bestMv || val > bestVal) { bestVal = val; bestMv = { cardIdx: ci, cell }; }
+        }
+      }
+      return bestMv;
+    }
+
+    // Extract complete Principal Variation
     const pv = [];
     if (bestRootMove && (req.wantPV !== false)) {
       const savedTimedOut = timedOut;
@@ -1034,25 +1504,8 @@ function createSolverCore() {
           evalLeaf(curPly, curPMask, curCMask, out);
           if (out.mv >= 0) chosen = { cardIdx: out.mv >> 6, cell: out.mv & 63 };
         } else {
-          const hA = (zA ^ Z_PLY_A[curPly] ^ Z_PMASK_A[curPMask & 255] ^ Z_CMASK_A[curCMask & 255]) >>> 0;
-          const hB = (zB ^ Z_PLY_B[curPly] ^ Z_PMASK_B[curPMask & 255] ^ Z_CMASK_B[curCMask & 255]) >>> 0;
-          const slot = (hA ^ hB) & TT_MASK;
-          let mvCode = -1;
-          if (ttFlag[slot] === 1 && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttMove[slot] >= 0) {
-            mvCode = ttMove[slot];
-          } else {
-            // Warm-TT exact re-search at this PV node (fast because TT is populated)
-            const rem = Math.min(totalPlies - curPly, Math.max(1, completedDepth - (curPly - startPly)));
-            negamax(curPly, curPMask, curCMask, -INF, INF, rem);
-            if (ttFlag[slot] === 1 && ttKeyA[slot] === hA && ttKeyB[slot] === hB && ttMove[slot] >= 0) {
-              mvCode = ttMove[slot];
-            }
-          }
-          if (mvCode >= 0) {
-            const ci = mvCode >> 6, cell = mvCode & 63;
-            const empty = !(cell < 18 ? (occLo & (1 << cell)) : (occHi & (1 << (cell - 18))));
-            if ((mask & (1 << ci)) && empty) chosen = { cardIdx: ci, cell };
-          }
+          const rem = Math.min(totalPlies - curPly, Math.max(1, completedDepth - (curPly - startPly)));
+          chosen = recoverPVMove(curPly, curPMask, curCMask, rem);
         }
 
         if (!chosen) break;
@@ -1073,9 +1526,11 @@ function createSolverCore() {
         occLo |= bLo; occHi |= bHi;
         if (activeColorCounts[col] === 0) activeUniqueCount++;
         activeColorCounts[col]++;
-        zA = (zA ^ Z_CELL_A[chosen.cell * 5 + col]) >>> 0;
-        zB = (zB ^ Z_CELL_B[chosen.cell * 5 + col]) >>> 0;
-        applied.push({ cell: chosen.cell, col });
+        const cardKeyA = isP ? Z_PCARD_A[chosen.cardIdx] : Z_CCARD_A[chosen.cardIdx];
+        const cardKeyB = isP ? Z_PCARD_B[chosen.cardIdx] : Z_CCARD_B[chosen.cardIdx];
+        zA = (zA ^ Z_CELL_A[chosen.cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[chosen.cell * 5 + col] ^ cardKeyB) >>> 0;
+        applied.push({ cell: chosen.cell, col, cardKeyA, cardKeyB });
 
         if (isP) curPMask &= ~(1 << chosen.cardIdx);
         else curCMask &= ~(1 << chosen.cardIdx);
@@ -1084,11 +1539,13 @@ function createSolverCore() {
 
       // Unapply PV moves cleanly
       for (let i = applied.length - 1; i >= 0; i--) {
-        const { cell, col } = applied[i];
+        const { cell, col, cardKeyA, cardKeyB } = applied[i];
         cmLo[col] &= ~BIT_LO[cell]; cmHi[col] &= ~BIT_HI[cell];
         occLo &= ~BIT_LO[cell]; occHi &= ~BIT_HI[cell];
         activeColorCounts[col]--;
         if (activeColorCounts[col] === 0) activeUniqueCount--;
+        zA = (zA ^ Z_CELL_A[cell * 5 + col] ^ cardKeyA) >>> 0;
+        zB = (zB ^ Z_CELL_B[cell * 5 + col] ^ cardKeyB) >>> 0;
       }
       timedOut = savedTimedOut;
     }
